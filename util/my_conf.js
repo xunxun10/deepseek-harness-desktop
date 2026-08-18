@@ -1,6 +1,6 @@
 /**
  * my_conf.js — 轻量 JSON 配置读写(无第三方依赖)
- * 用法与 snippet-note 的 MyConf 一致: Get / Set / GetOrSet / GetRoot
+ * 提供 Get / Set / GetOrSet / GetRoot 接口
  */
 
 const fs = require('fs');

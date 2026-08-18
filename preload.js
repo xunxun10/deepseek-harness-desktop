@@ -1,4 +1,4 @@
-// 在窗口与后台(主进程)之间传递数据, 参考 snippet-note 的 preload.js
+// 在窗口与后台(主进程)之间传递数据
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {

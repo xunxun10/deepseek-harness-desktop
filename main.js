@@ -1,5 +1,5 @@
 // deepseek-harness-desktop 主进程
-// 前后台交互模式参考 snippet-note:
+// 前后台通信约定:
 //   - 前台 -> 后台: ipcRenderer.send('send-to-bgsys', {type, data})
 //   - 后台 -> 前台: webContents.send('send-to-web', {type, data})
 
@@ -19,6 +19,7 @@ const is_windows = process.platform === 'win32';
 var G_MAIN_WINDOW = null;
 var G_INIT_DONE = false;        // 初始化是否完成
 var G_PENDING_MSGS = [];        // 初始化完成前暂存的消息
+var G_CREATING_WINDOW = false;  // 正在创建主窗口(用于兜底拦截意外窗口)
 
 var g_conf = null;
 var g_runner = new DshRunner();
@@ -137,6 +138,7 @@ const createWindow = async () => {
         icon_path = path.join(__dirname, 'res/img/dsh-desktop.ico');
     }
 
+    G_CREATING_WINDOW = true;   // 标记正在创建主窗口, 兜底拦截逻辑据此放行
     G_MAIN_WINDOW = new BrowserWindow({
         width: 1280,
         height: 860,
@@ -146,12 +148,14 @@ const createWindow = async () => {
         title: 'DeepSeek Harness Desktop ' + require('./package.json').version,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
-            nodeIntegration: false,
-            contextIsolation: true,
-            webviewTag: true,          // 用于嵌入 dsh Web UI
-            webSecurity: true,
+            nodeIntegration: false,       // 安全: 渲染进程禁用 Node
+            contextIsolation: true,       // 安全: 预加载脚本与页面上下文隔离
+            sandbox: true,                // 安全: 渲染进程沙箱化
+            webSecurity: true,            // 安全: 启用同源策略
+            webviewTag: true,             // 用于嵌入 dsh Web UI
         }
     });
+    G_CREATING_WINDOW = false;
 
     G_MAIN_WINDOW.loadFile('index.html');
 
@@ -274,24 +278,56 @@ function HandleWebMsg(event, msg) {
 }
 
 // ============================================================ 生命周期
-app.whenReady().then(() => {
-    createWindow();
 
-    app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
-            createWindow();
-        } else if (G_MAIN_WINDOW) {
-            G_MAIN_WINDOW.show();
+// 全局拦截所有 window.open / target=_blank 弹窗:
+// 主窗口与 webview 内嵌页(dsh Web UI)打开的弹窗, 一律不允许新建窗口,
+// 避免出现无法加载内容的黑框窗口。需要外开浏览器时, 通过界面按钮/菜单显式调用。
+app.on('web-contents-created', (event, contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+        MyLog.Warn(`已拦截弹窗请求: ${url}`);
+        return { action: 'deny' };
+    });
+});
+
+// 兜底: 除主窗口外, 任何意外创建的窗口立即销毁
+app.on('browser-window-created', (event, win) => {
+    if (!G_CREATING_WINDOW && !win.isDestroyed()) {
+        MyLog.Warn('拦截意外创建的窗口, 已销毁');
+        win.destroy();
+    }
+});
+
+// 单实例锁: 重复启动时聚焦已有主窗口, 避免出现多个应用窗口
+const got_lock = app.requestSingleInstanceLock();
+if (!got_lock) {
+    app.quit();
+} else {
+    app.on('second-instance', () => {
+        if (G_MAIN_WINDOW) {
+            if (G_MAIN_WINDOW.isMinimized()) G_MAIN_WINDOW.restore();
+            G_MAIN_WINDOW.focus();
         }
     });
 
-    process.on('uncaughtException', function (error) {
-        SendErrorToWeb(error.message);
-    });
+    app.whenReady().then(() => {
+        createWindow();
 
-    // 监听渲染进程 -> 主进程 事件
-    ipcMain.on('send-to-bgsys', HandleWebMsg);
-});
+        app.on('activate', () => {
+            if (BrowserWindow.getAllWindows().length === 0) {
+                createWindow();
+            } else if (G_MAIN_WINDOW) {
+                G_MAIN_WINDOW.show();
+            }
+        });
+
+        process.on('uncaughtException', function (error) {
+            SendErrorToWeb(error.message);
+        });
+
+        // 监听渲染进程 -> 主进程 事件
+        ipcMain.on('send-to-bgsys', HandleWebMsg);
+    });
+}
 
 app.on('before-quit', () => {
     // 退出前同步清理 dsh 子进程, 避免孤儿进程

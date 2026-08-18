@@ -3,7 +3,6 @@
 DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh 包**, 打包后**开箱即用**, 无需用户另行安装 Node.js 或 npx 下载。
 
 - 兼容平台: **Linux ARM64(重点)** / Linux x64 / Windows x64 / macOS
-- 前后台交互与界面风格参考 [snippet-note](https://github.com/xunxun10/snippet-note) (Electron + preload contextBridge + 事件分发)
 - 官方 dsh 仓库: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT)
 
 ## 功能
@@ -13,7 +12,7 @@ DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh �
 - 实时日志: dsh stdout/stderr 实时显示, 环形缓冲保留最近 2000 行
 - 内嵌 Web UI: `<webview>` 加载 `http://127.0.0.1:<port>`, 无需手动打开浏览器
 - 设置: 服务端口 / 工作目录(项目根)/ 自动启动 / 就绪超时
-- 原生菜单 + 托盘式快速操作, 界面风格参考 snippet-note
+- 原生菜单 + 快捷操作, 浅色简洁界面
 
 ## 架构
 
@@ -50,7 +49,7 @@ DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh �
 ## 快速开始(开发模式)
 
 ```bash
-# 1. 安装依赖 (electron ^22 与 snippet-note 保持一致)
+# 1. 安装依赖
 npm install
 
 # 2. 准备内置运行时: 下载当前平台的 Node.js 并安装 dsh 到 vendor/
@@ -86,8 +85,8 @@ npm start
 
 ### 版本一致性
 
-- Electron / electron-builder 版本与 [snippet-note](https://github.com/xunxun10/snippet-note) 保持一致:
-  `electron ^22.0.0`, `electron-builder ^24.4.0`, `node-gyp ^9.4.0`。
+- Electron / electron-builder 使用稳定版本组合: `electron ^22.0.0`,
+  `electron-builder ^24.4.0`, `node-gyp ^9.4.0`。
 - `.npmrc` 开启 `save-exact=true`, 新装依赖时精确锁定版本, 避免不同主机解析出
   不同版本导致无法启动。
 - 国内网络可在 `.npmrc` 中取消注释 `electron_mirror` 等镜像配置(需全员一致)。
