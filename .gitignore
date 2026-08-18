@@ -9,6 +9,21 @@ dist.files.md5*.txt
 vendor/
 *.log
 
+# 应用工作目录(默认 <应用目录>/var, 运行时创建, 不入库不打进安装包)
+var/
+**/var/
+
+# dsh 用户数据(密钥/会话/配置): 默认在用户主目录 ~/.dsh, 与项目无关;
+# 以下条目为防御性兜底: 即使 DSH_HOME 被指到项目目录内, 也不得入库/打包
+.dsh/
+.dsh-home/
+.dsh-*/
+**/.dsh/
+.credentials.yaml
+**/.credentials.yaml
+.env
+**/.env
+
 # 编辑器
 .idea/
 *.suo

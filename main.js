@@ -23,28 +23,59 @@ var G_CREATING_WINDOW = false;  // 正在创建主窗口(用于兜底拦截意�
 
 var g_conf = null;
 var g_runner = new DshRunner();
+var g_var_dir = '';             // 应用 var 目录(默认工作目录)
 var g_sys_params = {
     local_data_dir: '',          // 应用数据目录(用户配置)
     config_file_name: 'sys.conf',
     log_file_base: '',
     default_port: 3080,
-    default_cwd: os.homedir(),
+    default_cwd: '',
 };
+
+// 解析应用 var 目录(便携式布局: 应用旁 var/):
+//   - 开发模式:   <项目根>/var
+//   - 打包便携版: <可执行文件目录>/var
+//   - 安装版若目录只读(Program Files / AppImage 挂载点等): 回退到用户数据目录的 var
+// 说明: 用 app.getAppPath() 是否指向 app.asar 判断打包状态, 比 app.isPackaged 更可靠
+// (直接以 electron.exe 启动时 isPackaged 表现不一致)
+function ResolveVarDir() {
+    const appPath = app.getAppPath();
+    const packaged = appPath.toLowerCase().endsWith(path.sep + 'app.asar');
+    const base = packaged ? path.dirname(process.execPath) : path.resolve(__dirname);
+    let dir = path.join(base, 'var');
+    try {
+        fs.mkdirSync(dir, { recursive: true });
+        const probe = path.join(dir, '.write-probe');
+        fs.writeFileSync(probe, '1');
+        fs.rmSync(probe, { force: true });
+        return dir;
+    } catch (e) {
+        MyLog.Warn(`应用目录不可写(${dir}), 工作目录回退到用户数据目录: ${e.message}`);
+        dir = path.join(app.getPath('userData'), 'var');
+        fs.mkdirSync(dir, { recursive: true });
+        return dir;
+    }
+}
 
 // ============================================================ 配置
 function LoadConfig() {
-    // 配置键均位于 server 节点下
+    // 配置键均位于 server 节点下。
+    // 说明: cwd 只读, 不写回 —— 默认工作目录始终取实时计算的 var 目录,
+    // 仅当用户在设置中显式选择时才持久化覆盖值(见 SaveConfig / choose-workspace)。
+    const saved = g_conf.GetRoot().server || {};
     return {
-        port: g_conf.GetOrSet('port', g_sys_params.default_port, 'server'),
-        cwd: g_conf.GetOrSet('cwd', g_sys_params.default_cwd, 'server'),
-        autoStart: g_conf.GetOrSet('autoStart', true, 'server'),
-        healthTimeoutMs: g_conf.GetOrSet('healthTimeoutMs', 180000, 'server'),
+        port: saved.port || g_sys_params.default_port,
+        cwd: saved.cwd || g_sys_params.default_cwd,
+        autoStart: saved.autoStart !== false,   // 默认 true
+        healthTimeoutMs: saved.healthTimeoutMs || 180000,
     };
 }
 
 function SaveConfig(cfg) {
     g_conf.Set('port', Number(cfg.port) || g_sys_params.default_port, 'server');
-    g_conf.Set('cwd', cfg.cwd || g_sys_params.default_cwd, 'server');
+    // cwd 等于默认(var 目录)时清空存储, 保证默认值随应用位置动态计算
+    const new_cwd = (cfg.cwd && cfg.cwd !== g_sys_params.default_cwd) ? cfg.cwd : '';
+    g_conf.Set('cwd', new_cwd, 'server');
     g_conf.Set('autoStart', !!cfg.autoStart, 'server');
     g_conf.Set('healthTimeoutMs', Number(cfg.healthTimeoutMs) || 180000, 'server');
 }
@@ -95,9 +126,26 @@ async function Init() {
 
     MyLog.Init(g_sys_params.log_file_base, !app.isPackaged);
 
+    // 工作目录默认: 应用目录下 var/(不可写时回退用户数据目录)
+    g_var_dir = ResolveVarDir();
+    g_sys_params.default_cwd = g_var_dir;
+
     g_conf = new MyConf(path.join(g_sys_params.local_data_dir, g_sys_params.config_file_name), {
-        server: { port: 3080, cwd: os.homedir(), autoStart: true, healthTimeoutMs: 180000 }
+        server: { port: 3080, cwd: g_var_dir, autoStart: true, healthTimeoutMs: 180000 }
     });
+
+    // 迁移旧默认工作目录: 历史版本把默认值(用户主目录)或开发产物路径写入了配置,
+    // 统一清除, 改由实时计算的 var 目录作为默认
+    try {
+        const saved_cwd = g_conf.Get('cwd', 'server');
+        if (saved_cwd && (saved_cwd === os.homedir() ||
+            String(saved_cwd).split(/[\\/]/).includes('node_modules'))) {
+            g_conf.Set('cwd', '', 'server');
+            MyLog.Info('旧工作目录默认值已清除, 改用应用 var 目录');
+        }
+    } catch (e) {
+        MyLog.Warn('工作目录默认值迁移异常: ' + e.message);
+    }
 
     // 连接 runner 事件 -> 前台
     g_runner.onLog = (entry) => SendToWeb('server-log', entry);

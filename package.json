@@ -41,8 +41,14 @@
       "!*.lock",
       "!scripts/**",
       "!vendor/**",
+      "!var/**",
       "!dist/**",
-      "!.gitignore"
+      "!.gitignore",
+      "!**/.dsh/**",
+      "!**/.dsh-home/**",
+      "!**/.dsh-*/**",
+      "!**/.credentials.yaml",
+      "!**/.env"
     ],
     "asar": true,
     "extraResources": [

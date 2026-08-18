@@ -179,8 +179,14 @@ class DshRunner {
         this.lastRuntime = runtime;
 
         if (!fs.existsSync(cwd)) {
-            MyLog.Warn(`工作目录不存在, 回退到用户主目录: ${cwd}`);
-            cwd = os.homedir();
+            // 工作目录不存在时自动创建(默认工作目录为应用 var 目录)
+            try {
+                fs.mkdirSync(cwd, { recursive: true });
+                MyLog.Warn(`工作目录不存在, 已自动创建: ${cwd}`);
+            } catch (e) {
+                MyLog.Warn(`工作目录创建失败, 回退到用户主目录: ${cwd} (${e.message})`);
+                cwd = os.homedir();
+            }
         }
 
         this.reset();
