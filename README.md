@@ -49,6 +49,10 @@ DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh �
 ## 快速开始(开发模式)
 
 ```bash
+# Linux / macOS / Git Bash 一行启动(自动安装依赖 + 准备内置运行时 + 启动应用)
+./dev.sh run
+
+# 或分步执行
 # 1. 安装依赖
 npm install
 
@@ -58,6 +62,11 @@ npm run setup
 # 3. 启动应用
 npm start
 ```
+
+`dev.sh` 常用命令: `./dev.sh run`(默认, 跳过运行时检查用 `run skip-setup`)、
+`./dev.sh setup`、`./dev.sh check`、`./dev.sh build`(构建当前平台安装包)、
+`./dev.sh pack`(构建并压缩, ARM64 自动分片)、`./dev.sh clean`、`./dev.sh help`。
+root 用户下 `run` 会自动追加 `--no-sandbox`。
 
 > `npm run setup` 仅需联网一次; 之后 `vendor/` 会被 electron-builder 作为
 > `extraResources` 一并打包进安装包, 终端用户无需联网、无需安装 Node.js。

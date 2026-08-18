@@ -91,8 +91,15 @@ class DshRunner {
         const dshDir = path.join(vendorDir, 'dsh');
         const dshCli = path.join(dshDir, rt.dsh.cli);
         if (!fs.existsSync(node) || !fs.existsSync(dshCli)) return null;
+        // 读取内置 node 版本(用于界面展示)
+        let nodeVersion = '';
+        try {
+            const meta = JSON.parse(fs.readFileSync(path.join(nodeDir, 'node.meta.json'), 'utf8'));
+            nodeVersion = meta.nodeVersion || '';
+        } catch (e) { /* 忽略 */ }
         return {
             node, nodeDir,
+            nodeVersion,
             dshCli,
             dshVersion: rt.dsh.version,
             source: 'bundled',
@@ -353,46 +360,60 @@ class DshRunner {
 
             this.state = 'stopping';
             this.EmitStatus();
-            MyLog.Info(`停止 dsh 进程 (pid=${this.pid})`);
-
             const proc = this.proc;
+            const pid = this.pid;
+            MyLog.Info(`停止 dsh 进程 (pid=${pid})`);
+
             let settled = false;
-            const finish = () => {
+            const finish = (forced) => {
                 if (settled) return;
                 settled = true;
+                clearTimeout(killTimer);
+                clearTimeout(hardTimer);
                 this.proc = null;
                 this.StopHealthCheck();
                 this.state = 'stopped';
+                if (forced) MyLog.Warn(`dsh 进程未确认退出, 已强制清理 (pid=${pid})`);
                 this.EmitStatus();
                 resolve(this.GetStatus());
             };
 
+            proc.once('exit', () => finish(false));
+
+            // 8 秒后仍未退出 → 强杀; 12 秒后仍未确认 → 强制收尾(避免界面永久无响应)
             const killTimer = setTimeout(() => this.ForceKill(proc), 8000);
+            const hardTimer = setTimeout(() => finish(true), 12000);
 
-            proc.once('exit', () => { clearTimeout(killTimer); finish(); });
-
-            // 先 SIGTERM, 8 秒后强杀
-            try {
-                if (process.platform === 'win32') {
-                    // Windows: taskkill 结束整个进程树
-                    spawn('taskkill', ['/pid', String(this.pid), '/T', '/F'], { windowsHide: true });
-                } else {
-                    try { process.kill(-this.pid, 'SIGTERM'); }   // 进程组
-                    catch (e) { proc.kill('SIGTERM'); }
-                }
-            } catch (e) {
-                this.ForceKill(proc);
+            if (process.platform === 'win32') {
+                // 1) taskkill 结束整个进程树(内置 node 的孙子进程可能占用端口)
+                this.KillTree(pid);
+                // 2) 同时确保直接子进程被终止(不依赖外部命令)
+                try { proc.kill(); } catch (e) { /* 忽略 */ }
+            } else {
+                try { process.kill(-pid, 'SIGTERM'); }   // 进程组
+                catch (e) { try { proc.kill('SIGTERM'); } catch (e2) { this.ForceKill(proc); } }
             }
         });
+    }
+
+    // Windows: 结束整个进程树(taskkill, 优先绝对路径)
+    KillTree(pid) {
+        const taskkill = process.env.SystemRoot
+            ? path.join(process.env.SystemRoot, 'System32', 'taskkill.exe')
+            : 'taskkill';
+        try {
+            spawn(taskkill, ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        } catch (e) { /* 忽略 */ }
     }
 
     ForceKill(proc) {
         try {
             if (process.platform === 'win32') {
-                spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+                this.KillTree(proc.pid);
+                try { proc.kill(); } catch (e) { /* 忽略 */ }
             } else {
                 try { process.kill(-proc.pid, 'SIGKILL'); }
-                catch (e) { proc.kill('SIGKILL'); }
+                catch (e) { try { proc.kill('SIGKILL'); } catch (e2) { /* 忽略 */ } }
             }
         } catch (e) { /* 忽略 */ }
     }
@@ -402,8 +423,11 @@ class DshRunner {
      */
     KillNow() {
         if (this.proc) {
+            const pid = this.pid;
             this.ForceKill(this.proc);
             this.proc = null;
+            // 兜底: 清理可能残留的进程树
+            if (process.platform === 'win32' && pid) this.KillTree(pid);
         }
         this.StopHealthCheck();
         this.state = 'stopped';

@@ -74,6 +74,11 @@ if (typeof window.electronAPI != 'undefined') {
                 g_state.config = v;
                 FillSettingsForm(v);
             },
+            "runtime-info": function (v) {
+                $('tl-dsh-ver').textContent = v.dshVersion;
+                $('tl-runtime').textContent = '运行时: ' + v.runtimeType +
+                    (v.nodeVersion ? ' · Node ' + v.nodeVersion : '');
+            },
             "workspace-chosen": function (v) {
                 if (v) {
                     $('cfg-cwd').value = v;
@@ -394,11 +399,11 @@ function BindEvents() {
         HideModal();
     });
     $('cfg-choose-cwd').addEventListener('click', () => CallSys('choose-workspace'));
+    // 弹窗只通过按钮/确定/✕ 关闭, 点击弹窗外围遮罩不关闭(避免误触丢失表单内容)
 
-    // 点击遮罩关闭
-    $('modal-mask').addEventListener('click', (e) => {
-        if (e.target === $('modal-mask')) HideModal();
-    });
+    // 消息弹窗: 确定 / ✕
+    $('msg-close').addEventListener('click', HideMsgModal);
+    $('msg-ok').addEventListener('click', HideMsgModal);
 
     // webview 事件
     const wv = $('dsh-webview');

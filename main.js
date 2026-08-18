@@ -261,11 +261,17 @@ function HandleWebMsg(event, msg) {
                 SendToWeb('server-status', await g_runner.Stop());
             },
             "restart-server": async function (v) {
-                SendToWeb('server-status', await g_runner.Restart({
+                const st = await g_runner.Restart({
                     port: LoadConfig().port,
                     cwd: LoadConfig().cwd,
                     healthTimeoutMs: LoadConfig().healthTimeoutMs,
-                }));
+                });
+                SendToWeb('server-status', st);
+                // 重启成功后刷新内嵌页面, 避免仍显示旧会话/旧状态
+                if (st.state === 'running') {
+                    CallWeb('do-reload-webview');
+                    MyLog.Info('重启完成, 已刷新内嵌 Web UI');
+                }
             },
             "get-server-status": function (v) {
                 SendToWeb('server-status', g_runner.GetStatus());
@@ -281,6 +287,7 @@ function HandleWebMsg(event, msg) {
             // ---- 配置 ----
             "get-config": function (v) {
                 CallWeb('config-loaded', LoadConfig());
+                CallWeb('runtime-info', GetRuntimeInfo());
             },
             "set-config": function (v) {
                 SaveConfig(v);
@@ -387,6 +394,17 @@ app.on('window-all-closed', () => {
 });
 
 // ============================================================ 其他
+// dsh 运行时信息(顶部工具栏左侧展示)
+function GetRuntimeInfo() {
+    const rt = g_runner.ResolveRuntime();
+    if (!rt) return { dshVersion: '-', runtimeType: '未就绪', nodeVersion: '-' };
+    return {
+        dshVersion: rt.dshVersion,
+        runtimeType: rt.source === 'bundled' ? '内置运行时' : '系统 npx',
+        nodeVersion: rt.nodeVersion || '',
+    };
+}
+
 function GetAboutText() {
     const rt = g_runner.ResolveRuntime();
     const pkg = require('./package.json');
