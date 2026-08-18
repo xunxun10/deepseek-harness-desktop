@@ -1,0 +1,426 @@
+/**
+ * dsh_runner.js — DeepSeek Harness(dsh) 服务器进程管理器
+ *
+ * 运行时解析顺序:
+ *   1. 打包后:   <resources>/vendor/runtime.json  (内置 Node + dsh)
+ *   2. 开发模式: <项目根>/vendor/runtime.json      (内置 Node + dsh)
+ *   3. 回退:     系统 node + npx @deepseek-ai/dsh
+ *
+ * 职责:
+ *   - 启动 / 停止 / 重启 dsh web 服务
+ *   - 健康检查(轮询本地端口)
+ *   - 捕获 stdout/stderr 日志并回调
+ *   - 维护环形日志缓冲, 供界面拉取历史
+ */
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const net = require('net');
+const http = require('http');
+const { spawn, execSync } = require('child_process');
+const MyLog = require('./my_log');
+const { MyDate } = require('./my_util');
+
+const APP_ROOT = path.resolve(__dirname, '..');
+
+class DshRunner {
+
+    constructor() {
+        this.reset();
+        this.buffered_logs = [];     // 环形日志: {time, stream, line}
+        this.log_max = 2000;
+        this.onLog = null;           // 回调(logLine)
+        this.onStatus = null;        // 回调(status)
+    }
+
+    reset() {
+        this.proc = null;
+        this.state = 'stopped';      // stopped | starting | running | error | stopping
+        this.port = 0;
+        this.pid = 0;
+        this.startTime = 0;
+        this.healthTimer = null;
+        this.healthTotal = 0;
+        this.exitCode = null;
+        this.errorMsg = '';
+        this.curExe = null;
+        this.curNode = null;
+    }
+
+    // ============================================================ 路径解析
+    /**
+     * 解析运行时: 返回 { node, dshCli, dshVersion, source, nodeDir }
+     * source: 'bundled' | 'npx'
+     */
+    ResolveRuntime() {
+        // 1) 打包后的 resources/vendor
+        if (process.resourcesPath) {
+            const p = path.join(process.resourcesPath, 'vendor');
+            const rt = this.ReadRuntimeJson(p);
+            if (rt) return this.BuildBundle(rt, p);
+        }
+        // 2) 开发模式: 项目根/vendor
+        const devVendor = path.join(APP_ROOT, 'vendor');
+        const rtDev = this.ReadRuntimeJson(devVendor);
+        if (rtDev) return this.BuildBundle(rtDev, devVendor);
+
+        // 3) 回退: 系统 node + npx
+        const nodeBin = this.FindSystemNode();
+        if (!nodeBin) return null;
+        return {
+            node: nodeBin,
+            dshCli: null,          // 通过 npx 调用
+            dshVersion: 'npx(latest)',
+            source: 'npx',
+            nodeDir: path.dirname(nodeBin),
+            dshArgs: ['npx', '--yes', '@deepseek-ai/dsh'],
+        };
+    }
+
+    ReadRuntimeJson(vendorDir) {
+        try {
+            const rt = JSON.parse(fs.readFileSync(path.join(vendorDir, 'runtime.json'), 'utf8'));
+            return { rt, vendorDir };
+        } catch (e) { return null; }
+    }
+
+    BuildBundle({ rt, vendorDir }) {
+        const nodeDir = path.join(vendorDir, 'node');
+        const node = path.join(nodeDir, rt.node.bin);
+        const dshDir = path.join(vendorDir, 'dsh');
+        const dshCli = path.join(dshDir, rt.dsh.cli);
+        if (!fs.existsSync(node) || !fs.existsSync(dshCli)) return null;
+        return {
+            node, nodeDir,
+            dshCli,
+            dshVersion: rt.dsh.version,
+            source: 'bundled',
+            dshArgs: [dshCli],
+        };
+    }
+
+    FindSystemNode() {
+        const candidates = ['node', 'nodejs'];
+        for (const c of candidates) {
+            try {
+                const r = execSync(`${c} -v`, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 });
+                if (r) return c;
+            } catch (e) { /* 继续 */ }
+        }
+        return null;
+    }
+
+    // ============================================================ 状态
+    GetStatus() {
+        return {
+            state: this.state,
+            port: this.port,
+            url: this.state === 'running' ? `http://127.0.0.1:${this.port}` : '',
+            pid: this.pid,
+            startTime: this.startTime,
+            exitCode: this.exitCode,
+            error: this.errorMsg,
+            runtime: this.lastRuntime ? {
+                source: this.lastRuntime.source,
+                node: this.lastRuntime.node,
+                dshCli: this.lastRuntime.dshCli,
+                dshVersion: this.lastRuntime.dshVersion,
+            } : null,
+        };
+    }
+
+    EmitStatus() {
+        if (this.onStatus) this.onStatus(this.GetStatus());
+    }
+
+    PushLog(stream, line) {
+        const entry = { time: MyDate.Now(), stream, line };
+        this.buffered_logs.push(entry);
+        if (this.buffered_logs.length > this.log_max) this.buffered_logs.shift();
+        if (this.onLog) this.onLog(entry);
+    }
+
+    GetLogs() { return this.buffered_logs.slice(); }
+
+    ClearLogs() { this.buffered_logs = []; }
+
+    // ============================================================ 启动
+    /**
+     * 启动 dsh web 服务
+     * @param {object} opts { port, cwd, healthTimeoutMs }
+     */
+    async Start(opts = {}) {
+        if (this.state === 'starting' || this.state === 'running') {
+            MyLog.Warn('dsh 已在运行中, 忽略重复启动');
+            return this.GetStatus();
+        }
+
+        const port = opts.port || 3080;
+        const cwd = opts.cwd || (os.homedir());
+        const healthTimeout = opts.healthTimeoutMs || 180000;
+
+        // 端口占用预检查
+        const portFree = await this.CheckPortFree(port);
+        if (!portFree) {
+            this.state = 'error';
+            this.errorMsg = `端口 ${port} 已被占用, 请更换端口或关闭占用程序`;
+            this.EmitStatus();
+            return this.GetStatus();
+        }
+
+        const runtime = this.ResolveRuntime();
+        if (!runtime) {
+            this.state = 'error';
+            this.errorMsg = '未找到可用的 Node.js 运行时: 请先运行 npm run setup 生成内置运行时, 或安装 Node.js';
+            this.EmitStatus();
+            return this.GetStatus();
+        }
+        this.lastRuntime = runtime;
+
+        if (!fs.existsSync(cwd)) {
+            MyLog.Warn(`工作目录不存在, 回退到用户主目录: ${cwd}`);
+            cwd = os.homedir();
+        }
+
+        this.reset();
+        this.port = port;
+        this.state = 'starting';
+        this.startTime = Date.now();
+        this.curExe = runtime.source === 'bundled' ? runtime.node : runtime.node;
+        this.curNode = runtime.node;
+
+        // 构造启动参数: node <dshCli> web --port <port>
+        // dsh 的 web 是 --profile web 的别名, --port 属于 web 应用的参数
+        const args = [];
+        if (runtime.source === 'bundled') {
+            args.push(runtime.dshCli, 'web', '--port', String(port));
+        } else {
+            args.push(...runtime.dshArgs, 'web', '--port', String(port));
+        }
+
+        MyLog.Info(`启动 dsh: ${runtime.node} ${args.join(' ')}`);
+        this.PushLog('sys', `启动命令: ${runtime.node} ${args.join(' ')}`);
+        this.PushLog('sys', `工作目录: ${cwd}`);
+        this.PushLog('sys', `dsh 版本: ${runtime.dshVersion} (${runtime.source})`);
+
+        // 环境变量: 将内置 node 目录置于 PATH 最前, 使 dsh 的子进程也使用内置 node
+        const env = { ...process.env };
+        env.PATH = runtime.nodeDir + path.delimiter + (env.PATH || '');
+        // 显式去掉 Electron 注入的变量, 避免干扰 node 子进程
+        delete env.ELECTRON_RUN_AS_NODE;
+
+        try {
+            this.proc = spawn(runtime.node, args, {
+                cwd,
+                env,
+                stdio: ['ignore', 'pipe', 'pipe'],
+                windowsHide: true,
+                shell: false,
+            });
+        } catch (e) {
+            this.state = 'error';
+            this.errorMsg = '启动进程失败: ' + e.message;
+            MyLog.Error(this.errorMsg);
+            this.EmitStatus();
+            return this.GetStatus();
+        }
+
+        this.pid = this.proc.pid;
+
+        this.proc.stdout.on('data', (d) => this.OnProcOutput('stdout', d));
+        this.proc.stderr.on('data', (d) => this.OnProcOutput('stderr', d));
+        this.proc.on('error', (e) => {
+            this.errorMsg = '进程错误: ' + e.message;
+            MyLog.Error(this.errorMsg);
+            this.PushLog('sys', this.errorMsg);
+        });
+        this.proc.on('exit', (code, signal) => {
+            MyLog.Info(`dsh 进程退出: code=${code} signal=${signal}`);
+            this.PushLog('sys', `进程退出: code=${code} signal=${signal}`);
+            this.exitCode = code;
+            if (this.proc === null) {
+                // 已被 KillNow 主动清理(应用退出场景), 不改变状态
+                this.StopHealthCheck();
+                return;
+            }
+            if (this.state !== 'stopping') {
+                // 非主动停止: 标记异常退出
+                this.state = 'error';
+                this.errorMsg = `dsh 进程已退出 (code=${code})`;
+            } else {
+                this.state = 'stopped';
+            }
+            this.proc = null;
+            this.StopHealthCheck();
+            this.EmitStatus();
+        });
+
+        this.EmitStatus();
+
+        // 健康检查
+        this.healthTotal = healthTimeout;
+        this.HealthCheckLoop(0);
+        return this.GetStatus();
+    }
+
+    OnProcOutput(stream, data) {
+        const text = data.toString('utf8').replace(/\r/g, '');
+        const lines = text.split('\n');
+        for (const raw of lines) {
+            const line = raw.trimEnd();
+            if (line) this.PushLog(stream, line);
+        }
+    }
+
+    // ============================================================ 健康检查
+    HealthCheckLoop(elapsed) {
+        if (!this.proc || (this.state !== 'starting' && this.state !== 'running')) return;
+
+        this.CheckHttp(this.port).then((ok) => {
+            if (!this.proc) return;
+            if (ok) {
+                if (this.state !== 'running') {
+                    this.state = 'running';
+                    this.errorMsg = '';
+                    this.PushLog('sys', `Web UI 已就绪: http://127.0.0.1:${this.port}`);
+                    MyLog.Info(`dsh Web UI 已就绪: http://127.0.0.1:${this.port}`);
+                }
+                this.EmitStatus();
+                // 服务运行后仍周期性检查, 以便及时发现端口关闭
+                this.healthTimer = setTimeout(() => this.HealthCheckLoop(elapsed + 500), 3000);
+                return;
+            }
+            if (elapsed >= this.healthTotal) {
+                // 超时仍未就绪
+                if (this.state === 'starting') {
+                    this.state = 'error';
+                    this.errorMsg = `等待 Web UI 就绪超时(${Math.round(this.healthTotal / 1000)}秒), 请查看日志`;
+                    MyLog.Error(this.errorMsg);
+                    this.EmitStatus();
+                }
+                return;
+            }
+            if (this.state === 'running') {
+                // 曾经运行, 现在探测失败 → 可能已挂
+                this.state = 'starting';
+                this.PushLog('sys', '端口探测失败, 等待服务恢复 ...');
+                this.EmitStatus();
+            }
+            this.healthTimer = setTimeout(() => this.HealthCheckLoop(elapsed + 500), 500);
+        });
+    }
+
+    CheckHttp(port) {
+        return new Promise((resolve) => {
+            const req = http.get({ host: '127.0.0.1', port, path: '/', timeout: 3000 }, (res) => {
+                res.resume();
+                resolve(true);   // 任意响应都说明服务已监听
+            });
+            req.on('timeout', () => { req.destroy(); resolve(false); });
+            req.on('error', () => resolve(false));
+        });
+    }
+
+    CheckPortFree(port) {
+        return new Promise((resolve) => {
+            const srv = net.createServer();
+            srv.once('error', () => resolve(false));
+            srv.listen(port, '127.0.0.1', () => { srv.close(() => resolve(true)); });
+        });
+    }
+
+    StopHealthCheck() {
+        if (this.healthTimer) { clearTimeout(this.healthTimer); this.healthTimer = null; }
+    }
+
+    // ============================================================ 停止 / 重启
+    Stop() {
+        return new Promise((resolve) => {
+            if (!this.proc) {
+                this.StopHealthCheck();
+                this.state = 'stopped';
+                this.EmitStatus();
+                resolve(this.GetStatus());
+                return;
+            }
+
+            this.state = 'stopping';
+            this.EmitStatus();
+            MyLog.Info(`停止 dsh 进程 (pid=${this.pid})`);
+
+            const proc = this.proc;
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                this.proc = null;
+                this.StopHealthCheck();
+                this.state = 'stopped';
+                this.EmitStatus();
+                resolve(this.GetStatus());
+            };
+
+            const killTimer = setTimeout(() => this.ForceKill(proc), 8000);
+
+            proc.once('exit', () => { clearTimeout(killTimer); finish(); });
+
+            // 先 SIGTERM, 8 秒后强杀
+            try {
+                if (process.platform === 'win32') {
+                    // Windows: taskkill 结束整个进程树
+                    spawn('taskkill', ['/pid', String(this.pid), '/T', '/F'], { windowsHide: true });
+                } else {
+                    try { process.kill(-this.pid, 'SIGTERM'); }   // 进程组
+                    catch (e) { proc.kill('SIGTERM'); }
+                }
+            } catch (e) {
+                this.ForceKill(proc);
+            }
+        });
+    }
+
+    ForceKill(proc) {
+        try {
+            if (process.platform === 'win32') {
+                spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+            } else {
+                try { process.kill(-proc.pid, 'SIGKILL'); }
+                catch (e) { proc.kill('SIGKILL'); }
+            }
+        } catch (e) { /* 忽略 */ }
+    }
+
+    /**
+     * 立即强杀当前进程(用于应用退出时同步清理, 避免孤儿进程)
+     */
+    KillNow() {
+        if (this.proc) {
+            this.ForceKill(this.proc);
+            this.proc = null;
+        }
+        this.StopHealthCheck();
+        this.state = 'stopped';
+    }
+
+    async Restart(opts = {}) {
+        await this.Stop();
+        return await this.Start(opts);
+    }
+
+    /**
+     * 读取 dsh 版本(安装目录 package.json)
+     */
+    GetDshVersion() {
+        const rt = this.ResolveRuntime();
+        if (!rt || rt.source !== 'bundled') return rt ? rt.dshVersion : null;
+        try {
+            const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(rt.dshCli), '..', 'package.json'), 'utf8'));
+            return pkg.version;
+        } catch (e) {
+            return rt.dshVersion;
+        }
+    }
+}
+
+module.exports = DshRunner;

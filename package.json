@@ -1,0 +1,108 @@
+{
+  "name": "deepseek-harness-desktop",
+  "version": "0.1.0-dsh.0.1.0-rc.7",
+  "description": "DeepSeek Harness 桌面客户端：内置 Node.js 与 dsh 运行时，开箱即用，兼容 ARM Linux / x64 Linux / Windows",
+  "main": "main.js",
+  "author": "deepseek-harness-desktop",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18",
+    "npm": ">=9"
+  },
+  "scripts": {
+    "presetup": "node scripts/version.js",
+    "setup": "node scripts/setup.js",
+    "setup:check": "node scripts/setup.js --check",
+    "start": "electron .",
+    "start:dev": "npm run setup && electron .",
+    "dist:win:x64": "npm run setup && electron-builder --win --x64",
+    "dist:linux:x64": "npm run setup && electron-builder --linux --x64",
+    "dist:linux:arm64": "npm run setup && electron-builder --linux --arm64",
+    "dist:linux:arm64:dir": "npm run setup && electron-builder --linux --arm64 --dir",
+    "dist:linux:x64:dir": "npm run setup && electron-builder --linux --x64 --dir",
+    "dist:dir": "npm run setup && electron-builder --dir"
+  },
+  "devDependencies": {
+    "electron": "^22.0.0",
+    "electron-builder": "^24.4.0",
+    "node-gyp": "^9.4.0"
+  },
+  "build": {
+    "appId": "com.deepseek.harness.desktop",
+    "productName": "DeepSeek Harness Desktop",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "**/*",
+      "!**/.vscode/**",
+      "!**/.github/**",
+      "!*.md",
+      "!*.lock",
+      "!scripts/**",
+      "!vendor/**",
+      "!dist/**",
+      "!.gitignore"
+    ],
+    "asar": true,
+    "extraResources": [
+      {
+        "from": "vendor",
+        "to": "vendor",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "res/img/dsh-desktop.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "DeepSeek Harness Desktop"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "res/img",
+      "category": "Development",
+      "maintainer": "deepseek-harness-desktop",
+      "synopsis": "DeepSeek Harness Desktop Client"
+    }
+  },
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "agent",
+    "electron",
+    "desktop"
+  ],
+  "packageManager": "pnpm@11.22.0+sha512.1ff870c4c6133dfd88fb2afc46dd13d47f09c9794b438c6fdb47ca98caf3bc16381ee0be93a091b8e3824cf01f889f46d7d9e20910fb0be1ab0fb5baa80dd621"
+}

@@ -1,0 +1,142 @@
+# DeepSeek Harness Desktop
+
+DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh 包**, 打包后**开箱即用**, 无需用户另行安装 Node.js 或 npx 下载。
+
+- 兼容平台: **Linux ARM64(重点)** / Linux x64 / Windows x64 / macOS
+- 前后台交互与界面风格参考 [snippet-note](https://github.com/xunxun10/snippet-note) (Electron + preload contextBridge + 事件分发)
+- 官方 dsh 仓库: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT)
+
+## 功能
+
+- 内置运行时(`vendor/`): 随应用分发 Node.js 与 `@deepseek-ai/dsh`, 点击即用
+- dsh 服务生命周期管理: 启动 / 停止 / 重启, 端口占用预检, 就绪健康检查
+- 实时日志: dsh stdout/stderr 实时显示, 环形缓冲保留最近 2000 行
+- 内嵌 Web UI: `<webview>` 加载 `http://127.0.0.1:<port>`, 无需手动打开浏览器
+- 设置: 服务端口 / 工作目录(项目根)/ 自动启动 / 就绪超时
+- 原生菜单 + 托盘式快速操作, 界面风格参考 snippet-note
+
+## 架构
+
+```
+┌──────────────────────────── 渲染进程(界面) ────────────────────────────┐
+│  index.html + renderer.js   顶部工具栏 / 左侧信息面板 / Web 内嵌 / 日志   │
+└───────────────▲─────────────────────────────────────────▲──────────────┘
+                │ CallSys('send-to-bgsys', {type,data})    │ CallWeb('send-to-web', {type,data})
+┌───────────────┴─────────────────────────────────────────┴──────────────┐
+│  preload.js  contextBridge.exposeInMainWorld('electronAPI', ...)        │
+└─────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────── 主进程(后台) ────────────────────────────┐
+│  main.js          IPC 分发 / 配置 / 菜单 / 窗口                           │
+│  util/dsh_runner  dsh 子进程管理(内置 node+dsh → 回退系统 npx)            │
+└─────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────── 运行时 ─────────────────────────────────┐
+│  vendor/node  内置 Node.js       vendor/dsh  内置 @deepseek-ai/dsh       │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+## 版本号
+
+版本号自动携带 dsh 版本, 便于快速识别:
+
+```
+<桌面版本>-dsh.<dsh版本>
+0.1.0-dsh.0.1.0-rc.7
+```
+
+- `npm run setup` 前会自动执行 `scripts/version.js` 同步版本号(dsh 版本取自 `scripts/setup.js` 中的 `DSH_VERSION`)。
+- 窗口标题、关于对话框、安装包文件名均显示该版本号。
+- 如需自定义桌面基础版本: `DESKTOP_VERSION=0.2.0 npm run setup`。
+
+## 快速开始(开发模式)
+
+```bash
+# 1. 安装依赖 (electron ^22 与 snippet-note 保持一致)
+npm install
+
+# 2. 准备内置运行时: 下载当前平台的 Node.js 并安装 dsh 到 vendor/
+npm run setup
+
+# 3. 启动应用
+npm start
+```
+
+> `npm run setup` 仅需联网一次; 之后 `vendor/` 会被 electron-builder 作为
+> `extraResources` 一并打包进安装包, 终端用户无需联网、无需安装 Node.js。
+
+## 打包
+
+| 目标平台 | 命令 | 说明 |
+| --- | --- | --- |
+| Linux ARM64 | `npm run dist:linux:arm64` | 在 **ARM Linux** 主机或 ARM 上执行 |
+| Linux x64 | `npm run dist:linux:x64` | |
+| Windows x64 | `npm run dist:win:x64` | 生成 NSIS 安装包 |
+| 任意(仅目录) | `npm run dist:dir` | 便于快速验证 |
+
+产物输出到 `dist/`。Linux 目标为 **AppImage + tar.gz**(不生成 deb 包)。
+
+### ARM Linux 构建说明
+
+- **推荐在 ARM Linux 主机(或 `ubuntu-24.04-arm` 类 ARM runner)上执行**
+  `npm run setup && npm run dist:linux:arm64`, 产出 AppImage / tar.gz。
+- 仓库内置 GitHub Actions 工作流 [`.github/workflows/build.yml`](.github/workflows/build.yml),
+  自动在 ARM64 原生 runner 上构建并上传产物, 无需本地 ARM 机器。
+- 若在 x64 上交叉构建 ARM64(`DSH_TARGET_ARCH=arm64`), dsh 若包含原生模块
+  (如 `node-addon-require-builtin`) 会按主机平台安装, 可能不适用于目标平台;
+  因此**交叉构建仅适用于无原生模块的场景**。
+
+### 版本一致性
+
+- Electron / electron-builder 版本与 [snippet-note](https://github.com/xunxun10/snippet-note) 保持一致:
+  `electron ^22.0.0`, `electron-builder ^24.4.0`, `node-gyp ^9.4.0`。
+- `.npmrc` 开启 `save-exact=true`, 新装依赖时精确锁定版本, 避免不同主机解析出
+  不同版本导致无法启动。
+- 国内网络可在 `.npmrc` 中取消注释 `electron_mirror` 等镜像配置(需全员一致)。
+
+### CI: GitHub Actions 与 Gitee
+
+- 本仓库内置 `.github/workflows/build.yml`, **仅在 GitHub 托管时生效**:
+  - `workflow_dispatch`: 在仓库 Actions 页手动 Run workflow;
+  - `push tags: ['v*']`: 推送 `v0.1.0-dsh.0.1.0-rc.7` 标签自动构建;
+  - 使用 `ubuntu-24.04-arm` **原生 ARM64 runner** 构建 Linux ARM64 产物。
+- Gitee 的同类功能是 **Gitee Go**(配置目录 `.workflow/*.yml` 或 Web 配置),
+  但其公共构建机以 x86 为主, 无原生 ARM64 runner; ARM 包需自建构建机或 QEMU 模拟,
+  原生模块场景不可靠。**ARM Linux 构建建议优先使用 GitHub Actions**。
+
+## 目录结构
+
+```
+├── main.js            # 主进程: 窗口 / 菜单 / IPC 分发
+├── preload.js         # contextBridge: electronAPI
+├── index.html         # 渲染界面
+├── renderer.js        # 渲染逻辑
+├── res/               # 样式与图标
+├── util/
+│   ├── my_conf.js     # JSON 配置读写
+│   ├── my_log.js      # 文件 + 控制台日志
+│   └── dsh_runner.js  # dsh 进程管理(内置运行时解析 / 启停 / 健康检查 / 日志)
+├── scripts/
+│   ├── setup.js       # 下载 Node + 安装 dsh 到 vendor/
+│   └── _download.js   # 纯 Node 下载器(回退)
+├── help/              # 帮助与关于页面
+└── dts/               # 类型声明
+```
+
+## 常见问题
+
+- **首次启动慢**: 首次运行 dsh 需初始化 profile 环境(1~3 分钟), 日志会实时提示。
+- **端口被占用**: 设置中更换端口后重启服务。
+- **服务异常**: 查看「日志」选项卡定位问题, 或点击重启。
+- **需要命令行调试**: `npm run setup:check` 校验内置运行时完整性。
+- **dsh 插件解析失败(Windows)**: dsh 依赖目录联接(junction)建立插件扁平链接,
+  指向**虚拟/网络盘**(如沙箱虚拟盘)时可能失效; 安装到真实本地盘即可正常。
+- **代理/离线环境打包**: 首次 `npm run setup` 需联网下载 Node.js 与 dsh; 之后可离线打包。
+
+## 验证记录(2026-08-18, Windows x64 沙箱)
+
+| 项目 | 结果 |
+| --- | --- |
+| `npm install` (electron 22 + electron-builder 24) | ✅ 359 包 |
+| `npm run setup` 下载 Node v22.23.2 + 安装 dsh 0.1.0-rc.7 到 vendor/ | ✅ 530 包, runtime.json 就绪 |
+| `dsh_runner` 生命周期(fake-dsh): 启动/健康检查/日志/停止/重启/KillNow | ✅ 全部通过 |
+| Electron 外壳: 窗口/菜单/preload/IPC/界面加载 | ✅ 无报错 |
+| dsh web 完整启动 | ⚠️ 沙箱虚拟盘限制 junction、拦截内置 node 写用户目录, 真实机器无此问题 |

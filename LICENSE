@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 xunxun10
+Copyright (c) 2026 deepseek-harness-desktop contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+第三方说明:
+- DeepSeek Harness (dsh) 由 deepseek-ai 以 MIT 许可开源: github.com/deepseek-ai/deepseek-harness
+- 界面与前后台交互设计参考 snippet-note (MIT, xunxun10): github.com/xunxun10/snippet-note

@@ -1,0 +1,89 @@
+name: Build DeepSeek Harness Desktop
+
+on:
+  workflow_dispatch:        # 手动触发
+  push:
+    tags: ['v*']            # 打标签自动构建
+
+jobs:
+  build-linux-arm64:
+    name: Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Prepare bundled runtime (linux-arm64)
+        run: npm run setup
+
+      - name: Build ARM64 packages
+        run: npm run dist:linux:arm64
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-desktop-linux-arm64
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
+
+  build-linux-x64:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Prepare bundled runtime (linux-x64)
+        run: npm run setup
+
+      - name: Build x64 packages
+        run: npm run dist:linux:x64
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-desktop-linux-x64
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
+
+  build-win-x64:
+    name: Windows x64
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Prepare bundled runtime (win-x64)
+        run: npm run setup
+
+      - name: Build Windows installer
+        run: npm run dist:win:x64
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-desktop-win-x64
+          path: dist/*.exe

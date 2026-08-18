@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;">
+    <title>DeepSeek Harness Desktop</title>
+    <link href="./res/common.css" rel="stylesheet" type="text/css">
+  </head>
+  <body>
+
+    <!-- ============ 顶部工具栏 ============ -->
+    <div id="top-toolbar">
+      <div class="app-title">
+        <span class="app-logo">DSH</span>
+        <div class="app-title-text">
+          <div class="app-name">DeepSeek Harness Desktop</div>
+          <div class="app-sub">DeepSeek Harness 桌面客户端</div>
+        </div>
+      </div>
+
+      <div class="status-pill" id="status-pill" title="服务器状态">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">未知</span>
+      </div>
+      <div class="status-port" id="status-port" title="服务地址"></div>
+
+      <div class="toolbar-actions">
+        <button id="btn-start" class="top-btn primary" title="启动 dsh 服务">启动</button>
+        <button id="btn-stop" class="top-btn" title="停止 dsh 服务">停止</button>
+        <button id="btn-restart" class="top-btn" title="重启 dsh 服务">重启</button>
+        <span class="btn-sep"></span>
+        <button id="btn-browser" class="top-btn" title="在系统浏览器打开 Web UI">浏览器打开</button>
+        <button id="btn-settings" class="top-btn" title="设置">设置</button>
+      </div>
+    </div>
+
+    <!-- ============ 主体 ============ -->
+    <div id="main-body">
+
+      <!-- 左侧信息面板 -->
+      <div id="left-panel">
+        <div class="panel-section">
+          <div class="panel-title">服务器信息</div>
+          <div class="info-item"><span class="info-label">状态</span><span class="info-value" id="sv-state">-</span></div>
+          <div class="info-item"><span class="info-label">地址</span><span class="info-value" id="sv-url">-</span></div>
+          <div class="info-item"><span class="info-label">端口</span><span class="info-value" id="sv-port">-</span></div>
+          <div class="info-item"><span class="info-label">PID</span><span class="info-value" id="sv-pid">-</span></div>
+          <div class="info-item"><span class="info-label">运行时长</span><span class="info-value" id="sv-uptime">-</span></div>
+          <div class="info-item"><span class="info-label">dsh 版本</span><span class="info-value" id="sv-dsh-ver">-</span></div>
+          <div class="info-item"><span class="info-label">运行时</span><span class="info-value" id="sv-runtime">-</span></div>
+          <div class="info-item"><span class="info-label">工作目录</span><span class="info-value ws-path" id="sv-cwd" title="">-</span></div>
+        </div>
+
+        <div class="panel-section">
+          <div class="panel-title">快速操作</div>
+          <button class="link-btn" id="lk-workspace" title="在文件管理器中打开当前工作目录">📁 打开工作目录</button>
+          <button class="link-btn" id="lk-choose-ws" title="选择 dsh 的工作目录(项目根目录)">🔀 选择工作目录</button>
+          <button class="link-btn" id="lk-logs" title="查看 dsh 服务日志">📜 查看服务日志</button>
+          <button class="link-btn" id="lk-clear-logs" title="清空当前显示的日志">🧹 清空日志</button>
+          <button class="link-btn" id="lk-browser" title="在系统浏览器打开 dsh Web UI">🌐 浏览器打开</button>
+        </div>
+
+        <div class="panel-section">
+          <div class="panel-title">最近日志</div>
+          <div id="mini-log" class="mini-log"></div>
+        </div>
+      </div>
+
+      <!-- 主内容区 -->
+      <div id="main-content">
+        <div id="tab-bar">
+          <div class="tab active" id="tab-web">DSH Web</div>
+          <div class="tab" id="tab-log">服务日志 <span class="tab-badge" id="log-badge" style="display:none;"></span></div>
+        </div>
+
+        <div id="tab-web-content" class="tab-content">
+          <webview id="dsh-webview" partition="persist:dsh"></webview>
+          <div id="web-placeholder" class="placeholder" style="display:flex;">
+            <div class="placeholder-box">
+              <div class="placeholder-title">dsh 服务未运行</div>
+              <div class="placeholder-desc">点击右上角「启动」按钮, 启动 DeepSeek Harness Web UI</div>
+              <div class="placeholder-desc sub" id="placeholder-detail">首次启动需要初始化运行环境, 请耐心等待</div>
+              <button class="top-btn primary big" id="btn-start-big">启动 dsh 服务</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-log-content" class="tab-content" style="display:none;">
+          <div class="log-toolbar">
+            <label class="log-filter"><input type="checkbox" id="chk-auto-scroll" checked> 自动滚动</label>
+            <span class="log-count" id="log-count">0 行</span>
+            <button class="top-btn small" id="btn-clear-log-panel">清空</button>
+            <button class="top-btn small" id="btn-copy-log">复制全部</button>
+          </div>
+          <div id="log-panel" class="log-panel"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 底部状态栏 ============ -->
+    <div id="bottom-status">
+      <span id="bottom-info">就绪</span>
+      <span class="bottom-right" id="bottom-time"></span>
+    </div>
+
+    <!-- ============ 设置模态框 ============ -->
+    <div id="modal-mask" class="modal-mask" style="display:none;">
+      <div class="modal-box" id="settings-modal">
+        <div class="modal-header">
+          <span>设置</span>
+          <span class="modal-close" id="modal-close">✕</span>
+        </div>
+        <div class="modal-body">
+          <div class="form-row">
+            <label>服务端口</label>
+            <input type="number" id="cfg-port" min="1" max="65535" placeholder="3080">
+            <div class="form-tip">dsh Web UI 监听端口, 默认 3080</div>
+          </div>
+          <div class="form-row">
+            <label>工作目录</label>
+            <div class="inline-group">
+              <input type="text" id="cfg-cwd" placeholder="dsh 的项目根目录">
+              <button class="top-btn" id="cfg-choose-cwd">浏览…</button>
+            </div>
+            <div class="form-tip">dsh 将以此目录作为默认工作区(项目根目录)</div>
+          </div>
+          <div class="form-row">
+            <label>就绪超时(秒)</label>
+            <input type="number" id="cfg-health-timeout" min="10" max="600" placeholder="180">
+            <div class="form-tip">等待 Web UI 就绪的超时时间, 首次启动建议 ≥120 秒</div>
+          </div>
+          <div class="form-row">
+            <label class="inline-label"><input type="checkbox" id="cfg-auto-start"> 应用启动时自动启动 dsh 服务</label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="top-btn" id="settings-cancel">取消</button>
+          <button class="top-btn primary" id="settings-save">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 消息提示模态框 ============ -->
+    <div id="msg-mask" class="modal-mask" style="display:none;">
+      <div class="modal-box small">
+        <div class="modal-header">
+          <span id="msg-title">提示</span>
+          <span class="modal-close" id="msg-close">✕</span>
+        </div>
+        <div class="modal-body" id="msg-body"></div>
+        <div class="modal-footer">
+          <button class="top-btn primary" id="msg-ok">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="text/javascript" src="./util/my_util.js"></script>
+    <script type="text/javascript" src="./renderer.js"></script>
+  </body>
+</html>

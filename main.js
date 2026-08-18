@@ -1,0 +1,318 @@
+// deepseek-harness-desktop 主进程
+// 前后台交互模式参考 snippet-note:
+//   - 前台 -> 后台: ipcRenderer.send('send-to-bgsys', {type, data})
+//   - 后台 -> 前台: webContents.send('send-to-web', {type, data})
+
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const MyConf = require('./util/my_conf');
+const MyLog = require('./util/my_log');
+const DshRunner = require('./util/dsh_runner');
+const { MyDate } = require('./util/my_util');
+
+const is_mac = process.platform === 'darwin';
+const is_windows = process.platform === 'win32';
+
+// ============================================================ 全局状态
+var G_MAIN_WINDOW = null;
+var G_INIT_DONE = false;        // 初始化是否完成
+var G_PENDING_MSGS = [];        // 初始化完成前暂存的消息
+
+var g_conf = null;
+var g_runner = new DshRunner();
+var g_sys_params = {
+    local_data_dir: '',          // 应用数据目录(用户配置)
+    config_file_name: 'sys.conf',
+    log_file_base: '',
+    default_port: 3080,
+    default_cwd: os.homedir(),
+};
+
+// ============================================================ 配置
+function LoadConfig() {
+    // 配置键均位于 server 节点下
+    return {
+        port: g_conf.GetOrSet('port', g_sys_params.default_port, 'server'),
+        cwd: g_conf.GetOrSet('cwd', g_sys_params.default_cwd, 'server'),
+        autoStart: g_conf.GetOrSet('autoStart', true, 'server'),
+        healthTimeoutMs: g_conf.GetOrSet('healthTimeoutMs', 180000, 'server'),
+    };
+}
+
+function SaveConfig(cfg) {
+    g_conf.Set('port', Number(cfg.port) || g_sys_params.default_port, 'server');
+    g_conf.Set('cwd', cfg.cwd || g_sys_params.default_cwd, 'server');
+    g_conf.Set('autoStart', !!cfg.autoStart, 'server');
+    g_conf.Set('healthTimeoutMs', Number(cfg.healthTimeoutMs) || 180000, 'server');
+}
+
+// ============================================================ 菜单
+function CreateMenu() {
+    return Menu.buildFromTemplate([
+        {
+            label: '服务',
+            submenu: [
+                { label: '启动 dsh 服务', click: () => CallWeb('menu-start-server') },
+                { label: '停止 dsh 服务', click: () => CallWeb('menu-stop-server') },
+                { label: '重启 dsh 服务', click: () => CallWeb('menu-restart-server') },
+                { type: 'separator' },
+                { label: '在浏览器中打开 Web UI', click: () => CallWeb('menu-open-browser') },
+                { label: '刷新 Web UI 页面', click: () => CallWeb('menu-reload-webview') },
+            ]
+        },
+        {
+            label: '数据',
+            submenu: [
+                { label: '打开工作目录', click: () => CallWeb('menu-open-workspace') },
+                { label: '选择工作目录', click: () => CallWeb('menu-choose-workspace') },
+                { type: 'separator' },
+                { label: '打开配置目录', click: () => shell.openPath(g_sys_params.local_data_dir) },
+            ]
+        },
+        {
+            label: '帮助',
+            submenu: [
+                { label: '使用说明', click: () => CallWeb('modal-to-web', ReadFileSync(path.join(__dirname, 'help/help.html'))) },
+                { label: '关于', click: () => CallWeb('modal-to-web', GetAboutText()) },
+            ]
+        },
+        {
+            label: '开发工具',
+            submenu: [
+                { label: '打开 DevTools', click: () => G_MAIN_WINDOW && G_MAIN_WINDOW.webContents.openDevTools() },
+            ]
+        },
+    ]);
+}
+
+// ============================================================ 初始化
+async function Init() {
+    g_sys_params.local_data_dir = path.join(app.getPath('userData'), 'dsh-desktop.local');
+    g_sys_params.log_file_base = path.join(g_sys_params.local_data_dir, 'logs', 'dsh-desktop');
+
+    MyLog.Init(g_sys_params.log_file_base, !app.isPackaged);
+
+    g_conf = new MyConf(path.join(g_sys_params.local_data_dir, g_sys_params.config_file_name), {
+        server: { port: 3080, cwd: os.homedir(), autoStart: true, healthTimeoutMs: 180000 }
+    });
+
+    // 连接 runner 事件 -> 前台
+    g_runner.onLog = (entry) => SendToWeb('server-log', entry);
+    g_runner.onStatus = (status) => SendToWeb('server-status', status);
+
+    // 自动启动
+    const cfg = LoadConfig();
+    MyLog.Info(`配置加载完成: port=${cfg.port} autoStart=${cfg.autoStart}`);
+
+    G_INIT_DONE = true;
+    for (let pending of G_PENDING_MSGS) {
+        HandleWebMsg(pending.event, pending.msg);
+    }
+    G_PENDING_MSGS = [];
+
+    if (cfg.autoStart) {
+        MyLog.Info('自动启动 dsh 服务 ...');
+        await StartServer();
+    } else {
+        SendToWeb('server-status', g_runner.GetStatus());
+    }
+}
+
+async function StartServer(force_cfg = null) {
+    const cfg = force_cfg || LoadConfig();
+    MyLog.Info(`启动 dsh 服务: port=${cfg.port} cwd=${cfg.cwd}`);
+    return await g_runner.Start({
+        port: cfg.port,
+        cwd: cfg.cwd,
+        healthTimeoutMs: cfg.healthTimeoutMs,
+    });
+}
+
+// ============================================================ 窗口
+const createWindow = async () => {
+    let icon_path = path.join(__dirname, 'res/img/dsh-desktop.png');
+    if (is_windows) {
+        icon_path = path.join(__dirname, 'res/img/dsh-desktop.ico');
+    }
+
+    G_MAIN_WINDOW = new BrowserWindow({
+        width: 1280,
+        height: 860,
+        minWidth: 940,
+        minHeight: 620,
+        icon: icon_path,
+        title: 'DeepSeek Harness Desktop ' + require('./package.json').version,
+        webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
+            nodeIntegration: false,
+            contextIsolation: true,
+            webviewTag: true,          // 用于嵌入 dsh Web UI
+            webSecurity: true,
+        }
+    });
+
+    G_MAIN_WINDOW.loadFile('index.html');
+
+    // 保持窗口标题携带版本号(忽略页面自身 title)
+    G_MAIN_WINDOW.on('page-title-updated', (e) => {
+        e.preventDefault();
+        G_MAIN_WINDOW.setTitle('DeepSeek Harness Desktop ' + require('./package.json').version);
+    });
+
+    G_MAIN_WINDOW.on('closed', () => { G_MAIN_WINDOW = null; });
+
+    await Init();
+    Menu.setApplicationMenu(CreateMenu());
+};
+
+// ============================================================ 发送消息给前台
+function SendToWeb(name, data) {
+    if (G_MAIN_WINDOW && !G_MAIN_WINDOW.isDestroyed()) {
+        G_MAIN_WINDOW.webContents.send(name, data);
+    }
+}
+
+function CallWeb(type, data = null) {
+    if (G_MAIN_WINDOW && !G_MAIN_WINDOW.isDestroyed()) {
+        SendToWeb('send-to-web', { type, data });
+    }
+}
+
+function SendErrorToWeb(err_msg) {
+    MyLog.Error(err_msg);
+    SendToWeb('error-on-bg', err_msg);
+}
+
+function SendInfoToWeb(msg) {
+    CallWeb('info-on-bg', msg);
+}
+
+// ============================================================ 处理前台消息
+function HandleWebMsg(event, msg) {
+    if (!G_INIT_DONE) {
+        G_PENDING_MSGS.push({ event, msg });
+        return;
+    }
+    let value = msg.data;
+
+    MyLog.Debug('handle from web: ' + msg.type);
+
+    try {
+        var ProcessWebCall = {
+            // ---- 服务器控制 ----
+            "start-server": async function (v) {
+                SendToWeb('server-status', await StartServer());
+            },
+            "stop-server": async function (v) {
+                SendToWeb('server-status', await g_runner.Stop());
+            },
+            "restart-server": async function (v) {
+                SendToWeb('server-status', await g_runner.Restart({
+                    port: LoadConfig().port,
+                    cwd: LoadConfig().cwd,
+                    healthTimeoutMs: LoadConfig().healthTimeoutMs,
+                }));
+            },
+            "get-server-status": function (v) {
+                SendToWeb('server-status', g_runner.GetStatus());
+            },
+            "get-server-logs": function (v) {
+                SendToWeb('server-logs', g_runner.GetLogs());
+            },
+            "clear-server-logs": function (v) {
+                g_runner.ClearLogs();
+                SendInfoToWeb('日志已清空');
+            },
+
+            // ---- 配置 ----
+            "get-config": function (v) {
+                CallWeb('config-loaded', LoadConfig());
+            },
+            "set-config": function (v) {
+                SaveConfig(v);
+                SendInfoToWeb('配置已保存, 重启服务后生效');
+                CallWeb('config-loaded', LoadConfig());
+            },
+            "choose-workspace": async function (v) {
+                const { canceled, filePaths } = await dialog.showOpenDialog(G_MAIN_WINDOW, {
+                    properties: ['openDirectory', 'createDirectory'],
+                    title: '选择 dsh 工作目录(项目根目录)',
+                });
+                if (!canceled && filePaths.length > 0) {
+                    g_conf.Set('cwd', filePaths[0], 'server');
+                    SendInfoToWeb('工作目录已选择: ' + filePaths[0]);
+                }
+                CallWeb('workspace-chosen', canceled ? null : (filePaths[0] || null));
+            },
+            "open-workspace": function (v) {
+                const cfg = LoadConfig();
+                shell.openPath(cfg.cwd).catch((e) => SendErrorToWeb('打开目录失败: ' + e.message));
+            },
+
+            // ---- 其他 ----
+            "open-in-browser": function (v) {
+                const st = g_runner.GetStatus();
+                if (st.state === 'running') {
+                    shell.openExternal(st.url);
+                } else {
+                    SendInfoToWeb('服务未运行, 无法在浏览器打开');
+                }
+            },
+            "reload-webview": function (v) {
+                CallWeb('do-reload-webview');
+            },
+            "close-app": function (v) {
+                app.quit();
+            },
+        };
+        ProcessWebCall[msg.type](value);
+    } catch (error) {
+        SendErrorToWeb(error.message);
+    }
+}
+
+// ============================================================ 生命周期
+app.whenReady().then(() => {
+    createWindow();
+
+    app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+            createWindow();
+        } else if (G_MAIN_WINDOW) {
+            G_MAIN_WINDOW.show();
+        }
+    });
+
+    process.on('uncaughtException', function (error) {
+        SendErrorToWeb(error.message);
+    });
+
+    // 监听渲染进程 -> 主进程 事件
+    ipcMain.on('send-to-bgsys', HandleWebMsg);
+});
+
+app.on('before-quit', () => {
+    // 退出前同步清理 dsh 子进程, 避免孤儿进程
+    g_runner.KillNow();
+});
+
+app.on('window-all-closed', () => {
+    if (!is_mac) app.quit();
+});
+
+// ============================================================ 其他
+function GetAboutText() {
+    const rt = g_runner.ResolveRuntime();
+    const pkg = require('./package.json');
+    return `<div class="ModalInfoDiv">
+      <h3>DeepSeek Harness Desktop</h3>
+      <p>版本: ${pkg.version}</p>
+      <p>Electron: ${process.versions.electron} | Chromium: ${process.versions.chrome} | Node: ${process.versions.node}</p>
+      <p>运行时: ${rt ? `${rt.source === 'bundled' ? '内置(bundled)' : '系统(npx)'}` : '未就绪'}</p>
+      <p>dsh 版本: ${rt ? rt.dshVersion : '-'}</p>
+      <p>平台: ${process.platform}-${process.arch}</p>
+      <p>DeepSeek Harness 官方仓库: github.com/deepseek-ai/deepseek-harness (MIT)</p>
+    </div>`;
+}
