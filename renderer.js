@@ -12,6 +12,8 @@ let g_state = {
     clockTimer: null,
 };
 
+let g_cmdRunning = false;  // 自定义 dsh 命令是否正在执行
+
 // ------------------------------------------------------------ 基础工具
 function $(id) { return document.getElementById(id); }
 
@@ -79,27 +81,18 @@ if (typeof window.electronAPI != 'undefined') {
                 $('tl-runtime').textContent = '运行时: ' + v.runtimeType +
                     (v.nodeVersion ? ' · Node ' + v.nodeVersion : '');
             },
-            "workspace-chosen": function (v) {
-                if (v) {
-                    $('cfg-cwd').value = v;
-                    $('sv-cwd').textContent = v;
-                    $('sv-cwd').title = v;
-                }
-            },
 
             // ---- 菜单动作 ----
-            "menu-start-server": function (v) { DoStartServer(); },
-            "menu-stop-server": function (v) { DoStopServer(); },
-            "menu-restart-server": function (v) { DoRestartServer(); },
-            "menu-open-browser": function (v) { DoOpenBrowser(); },
-            "menu-reload-webview": function (v) { DoReloadWebview(); },
-            "menu-open-workspace": function (v) { CallSys('open-workspace'); },
-            "menu-choose-workspace": function (v) { CallSys('choose-workspace'); },
 
             // ---- 通用 ----
             "info-on-bg": function (v) { SetBottomInfo(v); },
             "modal-to-web": function (v) { ShowModal('提示', v); },
+            "open-help": function (v) { ShowHelp(v); },
             "do-reload-webview": function (v) { DoReloadWebview(); },
+
+            // ---- 自定义命令 ----
+            "dsh-cmd-log": function (v) { AppendCmdLine(v); },
+            "dsh-cmd-done": function (v) { OnCmdDone(v); },
         };
         ProcessSysCall[msg.type](value);
     });
@@ -166,18 +159,15 @@ function HandleServerStatus(st) {
         $('sv-runtime').title = st.runtime.node;
     }
 
-    // 工作目录(配置中)
-    if (g_state.config) {
-        $('sv-cwd').textContent = g_state.config.cwd;
-        $('sv-cwd').title = g_state.config.cwd;
-    }
-
-    // 按钮状态
-    $('btn-start').disabled = running || starting;
-    $('btn-stop').disabled = !running && !starting;
-    $('btn-restart').disabled = running || starting;
+    // 按钮状态(跟随服务器状态)
+    $('btn-start').disabled = running || starting;       // 运行/启动中不可再启动
+    $('btn-stop').disabled = !running && !starting;       // 仅运行/启动中可停止
+    $('btn-restart').disabled = !running;                 // 仅运行时可重启
     $('btn-start-big').style.display = running ? 'none' : '';
     $('btn-browser').disabled = !running;
+
+    // 全局遮罩: 启动过程中锁定整个界面, 防止误操作
+    $('global-mask').style.display = starting ? 'flex' : 'none';
 
     // 更新 uptime 计时
     if (g_state.uptimeTimer) { clearInterval(g_state.uptimeTimer); g_state.uptimeTimer = null; }
@@ -218,10 +208,13 @@ function HandleWebview(st) {
         wv.style.display = 'none';
         ph.style.display = 'flex';
         if (st.state === 'starting') {
+            $('placeholder-title').textContent = '启动中';
             $('placeholder-detail').textContent = '正在初始化 dsh 运行环境, 首次启动可能需要 1~3 分钟 ...';
         } else if (st.state === 'error') {
+            $('placeholder-title').textContent = '服务异常';
             $('placeholder-detail').textContent = (st.error || '服务异常') + ', 可点击「日志」查看详情';
         } else {
+            $('placeholder-title').textContent = 'dsh 服务未运行';
             $('placeholder-detail').textContent = '首次启动需要初始化运行环境, 请耐心等待';
         }
     }
@@ -236,10 +229,13 @@ function HandleServerLog(entry) {
     if (ActiveTab() === 'tab-log') {
         AppendLogLine(entry);
     } else {
-        const badge = $('log-badge');
+        // 未在日志页: 在日志工具栏上方显示未读计数提醒
+        const badge = $('log-unread');
+        const n = parseInt(badge.dataset.count || '0', 10) + 1;
+        badge.dataset.count = n;
+        badge.textContent = n > 99 ? '99+' : String(n);
+        badge.title = '有 ' + (n > 99 ? '99+' : n) + ' 条新日志, 点击查看';
         badge.style.display = '';
-        const n = parseInt(badge.textContent || '0', 10) + 1;
-        badge.textContent = n > 99 ? '99+' : n;
     }
 }
 
@@ -297,8 +293,9 @@ function SwitchTab(tabId) {
     $('tab-web-content').style.display = tabId === 'tab-web' ? 'flex' : 'none';
     $('tab-log-content').style.display = tabId === 'tab-log' ? 'flex' : 'none';
     if (tabId === 'tab-log') {
-        $('log-badge').style.display = 'none';
-        $('log-badge').textContent = '';
+        const badge = $('log-unread');
+        badge.style.display = 'none';
+        badge.dataset.count = '0';
         RenderLogPanel();
     } else {
         HandleWebview(g_state.server || { state: 'stopped' });
@@ -309,11 +306,8 @@ function SwitchTab(tabId) {
 function FillSettingsForm(cfg) {
     if (!cfg) return;
     $('cfg-port').value = cfg.port;
-    $('cfg-cwd').value = cfg.cwd || '';
     $('cfg-health-timeout').value = Math.round((cfg.healthTimeoutMs || 180000) / 1000);
     $('cfg-auto-start').checked = !!cfg.autoStart;
-    $('sv-cwd').textContent = cfg.cwd || '-';
-    $('sv-cwd').title = cfg.cwd || '';
 }
 
 function ShowModal(title, html) {
@@ -324,12 +318,76 @@ function ShowModal(title, html) {
     $('msg-mask').style.display = 'flex';
 }
 
+function ShowHelp(url) {
+    $('msg-title').textContent = '使用说明';
+    $('msg-body').innerHTML = '<iframe class="help-frame" src="' + Esc(url) + '" frameborder="0"></iframe>';
+    $('msg-mask').style.display = 'flex';
+}
+
 function HideModal() {
     $('modal-mask').style.display = 'none';
 }
 
 function HideMsgModal() {
     $('msg-mask').style.display = 'none';
+}
+
+// ------------------------------------------------------------ 自定义命令
+function OpenCmdModal() {
+    $('cmd-mask').style.display = 'flex';
+    $('cmd-output').innerHTML = '<div class="cmd-empty">输入参数后点击「运行」, 输出将显示在这里</div>';
+    $('cmd-status').textContent = '';
+    $('cmd-args').value = '';
+    $('cmd-run').disabled = false;
+    $('cmd-stop').disabled = true;
+    $('cmd-args').focus();
+}
+
+function CloseCmdModal() {
+    if (g_cmdRunning) CallSys('stop-dsh-command');
+    $('cmd-mask').style.display = 'none';
+}
+
+function RunCmd() {
+    const args = $('cmd-args').value.trim();
+    if (!args) {
+        SetBottomInfo('请输入 dsh 命令参数');
+        return;
+    }
+    $('cmd-output').innerHTML = '';
+    $('cmd-status').textContent = '运行中 ...';
+    $('cmd-run').disabled = true;
+    $('cmd-stop').disabled = false;
+    g_cmdRunning = true;
+    CallSys('run-dsh-command', { args });
+}
+
+function StopCmd() {
+    $('cmd-status').textContent = '正在停止 ...';
+    CallSys('stop-dsh-command');
+}
+
+function AppendCmdLine(v) {
+    const out = $('cmd-output');
+    if (out.querySelector('.cmd-empty')) out.innerHTML = '';
+    const div = document.createElement('div');
+    div.className = 'cmd-line cmd-line-' + v.stream;
+    div.textContent = v.line;
+    out.appendChild(div);
+    out.scrollTop = out.scrollHeight;
+}
+
+function OnCmdDone(v) {
+    g_cmdRunning = false;
+    $('cmd-run').disabled = false;
+    $('cmd-stop').disabled = true;
+    if (v.stopped) {
+        $('cmd-status').textContent = '已停止';
+        SetBottomInfo('dsh 命令已停止');
+    } else {
+        $('cmd-status').textContent = '完成, 退出码: ' + (v.code === null ? '-' : v.code);
+        SetBottomInfo('dsh 命令执行完成 (退出码 ' + (v.code === null ? '-' : v.code) + ')');
+    }
 }
 
 // ------------------------------------------------------------ 底部状态
@@ -349,6 +407,16 @@ function StartClock() {
 
 // ------------------------------------------------------------ 事件绑定
 function BindEvents() {
+    // 左侧面板整体折叠/展开(状态记忆到 localStorage)
+    if (localStorage.getItem('left-panel-collapsed') === '1') {
+        document.body.classList.add('panel-collapsed');
+    }
+    $('btn-toggle-panel').addEventListener('click', () => {
+        document.body.classList.toggle('panel-collapsed');
+        localStorage.setItem('left-panel-collapsed',
+            document.body.classList.contains('panel-collapsed') ? '1' : '0');
+    });
+
     $('btn-start').addEventListener('click', DoStartServer);
     $('btn-start-big').addEventListener('click', DoStartServer);
     $('btn-stop').addEventListener('click', DoStopServer);
@@ -361,18 +429,19 @@ function BindEvents() {
 
     $('tab-web').addEventListener('click', () => SwitchTab('tab-web'));
     $('tab-log').addEventListener('click', () => SwitchTab('tab-log'));
+    $('log-unread').addEventListener('click', () => SwitchTab('tab-log'));
 
-    $('lk-workspace').addEventListener('click', () => CallSys('open-workspace'));
-    $('lk-choose-ws').addEventListener('click', () => CallSys('choose-workspace'));
-    $('lk-logs').addEventListener('click', () => SwitchTab('tab-log'));
-    $('lk-clear-logs').addEventListener('click', () => {
-        g_state.logs = [];
-        g_state.logCount = 0;
-        RenderLogPanel();
-        RenderMiniLog();
-        CallSys('clear-server-logs');
+    // 自定义命令弹窗
+    $('lk-run-cmd').addEventListener('click', OpenCmdModal);
+    $('cmd-close').addEventListener('click', CloseCmdModal);
+    $('cmd-close2').addEventListener('click', CloseCmdModal);
+    $('cmd-run').addEventListener('click', RunCmd);
+    $('cmd-stop').addEventListener('click', StopCmd);
+    $('cmd-args').addEventListener('keydown', (e) => { if (e.key === 'Enter') RunCmd(); });
+    $('cmd-help').addEventListener('click', () => {
+        const hint = $('cmd-hint');
+        hint.style.display = hint.style.display === 'none' ? '' : 'none';
     });
-    $('lk-browser').addEventListener('click', DoOpenBrowser);
 
     $('btn-clear-log-panel').addEventListener('click', () => {
         g_state.logs = [];
@@ -384,6 +453,11 @@ function BindEvents() {
         const text = g_state.logs.map((e) => e.time + ' ' + e.line).join('\n');
         navigator.clipboard.writeText(text).then(() => SetBottomInfo('日志已复制到剪贴板'));
     });
+    $('btn-devtools').addEventListener('click', () => {
+        const wv = $('dsh-webview');
+        if (wv && wv.openDevTools) wv.openDevTools();
+        else SetBottomInfo('dsh Web UI 尚未加载');
+    });
 
     // 设置弹窗
     $('modal-close').addEventListener('click', HideModal);
@@ -391,14 +465,12 @@ function BindEvents() {
     $('settings-save').addEventListener('click', () => {
         const cfg = {
             port: parseInt($('cfg-port').value, 10) || 3080,
-            cwd: $('cfg-cwd').value.trim(),
             healthTimeoutMs: (parseInt($('cfg-health-timeout').value, 10) || 180) * 1000,
             autoStart: $('cfg-auto-start').checked,
         };
         CallSys('set-config', cfg);
         HideModal();
     });
-    $('cfg-choose-cwd').addEventListener('click', () => CallSys('choose-workspace'));
     // 弹窗只通过按钮/确定/✕ 关闭, 点击弹窗外围遮罩不关闭(避免误触丢失表单内容)
 
     // 消息弹窗: 确定 / ✕
@@ -414,6 +486,16 @@ function BindEvents() {
     });
     wv.addEventListener('page-title-updated', (e) => {
         // 可选择性使用
+    });
+
+    // 拦截界面内 <a> 链接点击: 阻止主界面被导航跳走(否则无法跳回), 改为系统浏览器打开
+    document.addEventListener('click', (e) => {
+        const a = (e.target instanceof Element) ? e.target.closest('a[href]') : null;
+        if (!a) return;
+        const href = a.getAttribute('href') || '';
+        if (!href || href.charAt(0) === '#') return;
+        e.preventDefault();
+        CallSys('open-external', a.href);
     });
 }
 

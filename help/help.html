@@ -4,20 +4,22 @@
 <meta charset="UTF-8">
 <title>使用说明 - DeepSeek Harness Desktop</title>
 <style>
-  body { font-family: "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; line-height: 1.8; max-width: 760px; margin: 40px auto; padding: 0 20px; color: #2c3444; }
-  h1 { color: #1668dc; }
-  h2 { margin-top: 28px; border-left: 4px solid #1668dc; padding-left: 10px; }
+  body { font-family: "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; font-size: 13px; line-height: 1.6; margin: 18px 24px; color: #2c3444; }
+  h1 { font-size: 16px; margin: 2px 0 12px; color: #1668dc; }
+  h2 { font-size: 14px; margin: 18px 0 8px; border-left: 4px solid #1668dc; padding-left: 10px; }
+  p { margin: 6px 0; }
+  ol, ul { margin: 4px 0; padding-left: 20px; }
+  li { margin: 0; }
   code { background: #eef2f8; padding: 2px 6px; border-radius: 4px; font-size: 90%; }
-  li { margin: 4px 0; }
 </style>
 </head>
 <body>
 <h1>DeepSeek Harness Desktop 使用说明</h1>
-<p>本应用是 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness(dsh)</a> 的桌面客户端, 内置 Node.js 与 dsh 运行时, 开箱即用。</p>
+<p>本应用是 DeepSeek Harness(dsh) 的桌面客户端, 内置 Node.js 与 dsh 运行时, 开箱即用。</p>
+<p><b>本项目不修改 dsh 的任何源码与实现</b>, 仅做 Node.js 运行时与 dsh 的集成(内置 Node + dsh、服务启停、内嵌 Web UI 界面), dsh 的所有行为保持官方原生。</p>
 
 <h2>快速开始</h2>
 <ol>
-  <li>启动应用后, 若「设置 → 自动启动服务」已勾选, dsh 服务将自动启动。</li>
   <li>等待左侧状态变为「运行中」, 主界面将自动加载 dsh Web UI。</li>
   <li>在 Web UI 中打开「Settings → Models」填入 DeepSeek API Key。</li>
   <li>点击「Choose workspace」选择你的项目目录, 即可开始对话与自动化任务。</li>
@@ -27,7 +29,7 @@
 <ul>
   <li><b>启动 / 停止 / 重启</b>: 顶部工具栏按钮, 控制 dsh 服务生命周期。</li>
   <li><b>服务日志</b>: 切换到「日志」选项卡, 实时查看 dsh 输出; 也可在左侧查看最近日志。</li>
-  <li><b>工作目录</b>: 设置中指定 dsh 的项目根目录(工作区), 支持文件管理器快速打开。</li>
+  <li><b>dsh 工作区</b>: 在 dsh Web UI 中点击「Choose workspace」选择项目目录, 作为 agent 的操作根目录。</li>
   <li><b>浏览器打开</b>: 在系统默认浏览器中打开 dsh Web UI(便于多窗口使用)。</li>
 </ul>
 
@@ -37,5 +39,14 @@
   <li><b>端口被占用</b>: 在「设置」中更换端口后重启服务。</li>
   <li><b>服务异常退出</b>: 查看「日志」选项卡中的报错信息; 也可尝试重启服务。</li>
 </ul>
+
+<h2>项目主页</h2>
+<ul>
+  <li>DSH (DeepSeek Harness) 官方主页: https://github.com/deepseek-ai/deepseek-harness</li>
+  <li>Gitee: https://gitee.com/xunxun10/deepseek-harness-desktop</li>
+</ul>
+
+<h2>许可证</h2>
+<p>本项目基于 <b>MIT License</b> 开源于 Gitee(见项目根目录 <code>LICENSE</code> 文件)；内置的 Node.js 与官方 dsh 运行时遵循其各自开源协议。</p>
 </body>
 </html>

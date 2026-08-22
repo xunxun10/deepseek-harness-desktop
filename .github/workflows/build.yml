@@ -31,7 +31,6 @@ jobs:
         with:
           name: deepseek-harness-desktop-linux-arm64
           path: |
-            dist/*.AppImage
             dist/*.tar.gz
 
   build-linux-x64:
@@ -59,7 +58,6 @@ jobs:
         with:
           name: deepseek-harness-desktop-linux-x64
           path: |
-            dist/*.AppImage
             dist/*.tar.gz
 
   build-win-x64:

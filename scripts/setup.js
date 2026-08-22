@@ -28,7 +28,7 @@ const ROOT = path.resolve(__dirname, '..');
 const VENDOR = path.join(ROOT, 'vendor');
 // Node 版本要求: 部分 dsh 传递依赖(如 @earendil-works/pi-ai)要求 >=22.19.0, 故取 v22 最新 LTS
 const NODE_VERSION = process.env.DSH_NODE_VERSION || 'v22.23.2';
-const DSH_VERSION = process.env.DSH_VERSION || '0.1.0-rc.7';
+const DSH_VERSION = process.env.DSH_VERSION || '0.1.1-rc.2';
 
 // ---------- 目标平台解析 ----------
 const HOST_PLATFORM = process.platform;   // win32 | linux | darwin
@@ -205,15 +205,24 @@ function ensureDsh() {
   log(`安装 @deepseek-ai/dsh@${DSH_VERSION} 到 ${dshDir} ...`);
   fs.mkdirSync(dshDir, { recursive: true });
 
-  const npmArgs = [npmCli, 'install', '--prefix', dshDir,
+  // 内置 node 的 V8 默认 old-space 上限约 2GB(64 位), ARM 设备上 npm 安装 dsh 时
+  // 容易触发 "JavaScript heap out of memory"。通过命令行参数抬高上限;
+  // 可用 DSH_NODE_MAX_OLD_SPACE 覆盖, 内存不足的设备可调低。
+  const maxOldSpace = process.env.DSH_NODE_MAX_OLD_SPACE || '4096';
+  const npmArgs = ['--max-old-space-size=' + maxOldSpace,
+    npmCli, 'install', '--prefix', dshDir,
     '--no-audit', '--no-fund', '--no-update-notifier',
     `@deepseek-ai/dsh@${DSH_VERSION}`];
 
   // 优先使用内置 node 直接运行 npm-cli.js, 保证环境一致
   // 注意: npm 的 EBADENGINE 等警告走 stderr, 在 PowerShell 中会被包装为错误,
   // 通过 loglevel=error + engine_strict=false 压制, 避免误判安装失败。
+  // 将内置 node 所在目录置于 PATH 最前: npm 执行依赖的安装脚本(postinstall)时
+  // 常以裸 `node` 启动子进程, 若解析到系统旧版 Node, 部分包(如 node-pty 的
+  // ensure-spawn-helper)依赖高版本 API(如 import.meta.resolve)会失败。
   const npmEnv = {
     ...process.env,
+    PATH: path.dirname(nodeBin) + (isWin() ? ';' : ':') + (process.env.PATH || ''),
     npm_config_loglevel: 'error',
     npm_config_engine_strict: 'false',
     npm_config_audit: 'false',

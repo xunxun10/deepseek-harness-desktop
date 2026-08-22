@@ -46,6 +46,7 @@ class DshRunner {
         this.errorMsg = '';
         this.curExe = null;
         this.curNode = null;
+        this.httpLog = false;        // 后台 HTTP 请求日志过滤开关
     }
 
     // ============================================================ 路径解析
@@ -203,13 +204,14 @@ class DshRunner {
         this.curExe = runtime.source === 'bundled' ? runtime.node : runtime.node;
         this.curNode = runtime.node;
 
-        // 构造启动参数: node <dshCli> web --port <port>
+        // 构造启动参数: node <dshCli> web --no-open --port <port>
         // dsh 的 web 是 --profile web 的别名, --port 属于 web 应用的参数
+        // --no-open: 桌面客户端内嵌 webview 展示 UI, 不再弹外部默认浏览器
         const args = [];
         if (runtime.source === 'bundled') {
-            args.push(runtime.dshCli, 'web', '--port', String(port));
+            args.push(runtime.dshCli, 'web', '--no-open', '--port', String(port));
         } else {
-            args.push(...runtime.dshArgs, 'web', '--port', String(port));
+            args.push(...runtime.dshArgs, 'web', '--no-open', '--port', String(port));
         }
 
         MyLog.Info(`启动 dsh: ${runtime.node} ${args.join(' ')}`);
@@ -222,6 +224,11 @@ class DshRunner {
         env.PATH = runtime.nodeDir + path.delimiter + (env.PATH || '');
         // 显式去掉 Electron 注入的变量, 避免干扰 node 子进程
         delete env.ELECTRON_RUN_AS_NODE;
+        // 记录后台 HTTP 请求: 仅启用 undici(HTTP 客户端) 调试,
+        // 避免 http/https 同时捕获服务端 socket 通信噪音
+        env.NODE_DEBUG = [env.NODE_DEBUG, 'undici'].filter(Boolean).join(',');
+        this.httpLog = true;
+        this.PushLog('sys', '后台 HTTP 请求日志已开启 (NODE_DEBUG=undici)');
 
         try {
             this.proc = spawn(runtime.node, args, {
@@ -282,8 +289,29 @@ class DshRunner {
         const lines = text.split('\n');
         for (const raw of lines) {
             const line = raw.trimEnd();
-            if (line) this.PushLog(stream, line);
+            if (!line) continue;
+            if (this.httpLog) {
+                const out = this.FormatHttpLog(line);
+                if (out === null) continue;   // undici 噪音行(连接/尾帧等)丢弃
+                this.PushLog(stream, out);
+            } else {
+                this.PushLog(stream, line);
+            }
         }
+    }
+
+    // 将 undici 调试日志格式化为简洁的请求/响应记录; 非 undici 日志原样返回, 噪音返回 null
+    FormatHttpLog(line) {
+        const m = line.match(/^UNDICI \d+: (.+)$/);
+        if (!m) return line;
+        const msg = m[1];
+        // 请求: "sending request to GET https://..."
+        let r = msg.match(/^sending request to (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (.+)$/);
+        if (r) return `→ ${r[1]} ${r[2]}`;
+        // 响应: "received response to GET https://... - HTTP 503"
+        r = msg.match(/^received response to (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (.+?) - HTTP (\d+)$/);
+        if (r) return `← ${r[3]} ${r[1]} ${r[2]}`;
+        return null;
     }
 
     // ============================================================ 健康检查
@@ -390,8 +418,9 @@ class DshRunner {
                 // 2) 同时确保直接子进程被终止(不依赖外部命令)
                 try { proc.kill(); } catch (e) { /* 忽略 */ }
             } else {
-                try { process.kill(-pid, 'SIGTERM'); }   // 进程组
-                catch (e) { try { proc.kill('SIGTERM'); } catch (e2) { this.ForceKill(proc); } }
+                // 直接向子进程发 SIGTERM; 并清理其子进程, 避免残留占用端口
+                try { proc.kill('SIGTERM'); } catch (e) { this.ForceKill(proc); }
+                try { spawn('pkill', ['-TERM', '-P', String(pid)], { stdio: 'ignore' }); } catch (e) { /* 忽略 */ }
             }
         });
     }
@@ -412,8 +441,8 @@ class DshRunner {
                 this.KillTree(proc.pid);
                 try { proc.kill(); } catch (e) { /* 忽略 */ }
             } else {
-                try { process.kill(-proc.pid, 'SIGKILL'); }
-                catch (e) { try { proc.kill('SIGKILL'); } catch (e2) { /* 忽略 */ } }
+                try { proc.kill('SIGKILL'); } catch (e) { /* 忽略 */ }
+                try { spawn('pkill', ['-KILL', '-P', String(proc.pid)], { stdio: 'ignore' }); } catch (e) { /* 忽略 */ }
             }
         } catch (e) { /* 忽略 */ }
     }

@@ -27,11 +27,14 @@ function readDshVersion() {
 
 function main() {
     const dshVersion = readDshVersion();
-    const desktopBase = process.env.DESKTOP_VERSION || '0.1.0';
+    const pkg = JSON.parse(fs.readFileSync(PKG, 'utf8'));
+    // 桌面基础版本: 优先环境变量 DESKTOP_VERSION, 其次取当前版本去掉 -dsh. 后缀(避免构建时回退),
+    // 最后回退 0.1.0
+    const curDesktop = (pkg.version || '').replace(/-dsh\..*$/, '');
+    const desktopBase = process.env.DESKTOP_VERSION || curDesktop || '0.1.0';
     const version = `${desktopBase}-dsh.${dshVersion}`;
 
     // semver 合法性校验(内置简易规则: 不允许以数字开头分段混杂; 交给 npm 检查)
-    const pkg = JSON.parse(fs.readFileSync(PKG, 'utf8'));
     const old = pkg.version;
     pkg.version = version;
     fs.writeFileSync(PKG, JSON.stringify(pkg, null, 2) + '\n');

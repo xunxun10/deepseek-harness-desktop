@@ -3,10 +3,12 @@
 //   - 前台 -> 后台: ipcRenderer.send('send-to-bgsys', {type, data})
 //   - 后台 -> 前台: webContents.send('send-to-web', {type, data})
 
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { pathToFileURL } = require('url');
+const { spawn } = require('child_process');
 const MyConf = require('./util/my_conf');
 const MyLog = require('./util/my_log');
 const DshRunner = require('./util/dsh_runner');
@@ -20,6 +22,7 @@ var G_MAIN_WINDOW = null;
 var G_INIT_DONE = false;        // 初始化是否完成
 var G_PENDING_MSGS = [];        // 初始化完成前暂存的消息
 var G_CREATING_WINDOW = false;  // 正在创建主窗口(用于兜底拦截意外窗口)
+var g_cmd_proc = null;          // 正在执行的 dsh 命令进程(自定义命令)
 
 var g_conf = null;
 var g_runner = new DshRunner();
@@ -35,7 +38,7 @@ var g_sys_params = {
 // 解析应用 var 目录(便携式布局: 应用旁 var/):
 //   - 开发模式:   <项目根>/var
 //   - 打包便携版: <可执行文件目录>/var
-//   - 安装版若目录只读(Program Files / AppImage 挂载点等): 回退到用户数据目录的 var
+//   - 便携版若解压目录只读(Program Files / AppImage 挂载点等): 回退到用户数据目录的 var
 // 说明: 用 app.getAppPath() 是否指向 app.asar 判断打包状态, 比 app.isPackaged 更可靠
 // (直接以 electron.exe 启动时 isPackaged 表现不一致)
 function ResolveVarDir() {
@@ -60,8 +63,8 @@ function ResolveVarDir() {
 // ============================================================ 配置
 function LoadConfig() {
     // 配置键均位于 server 节点下。
-    // 说明: cwd 只读, 不写回 —— 默认工作目录始终取实时计算的 var 目录,
-    // 仅当用户在设置中显式选择时才持久化覆盖值(见 SaveConfig / choose-workspace)。
+    // 说明: cwd 仅后台使用 —— 默认工作目录始终取实时计算的 var 目录,
+    // 界面不展示也不修改(避免与 dsh Web UI 的 workspace 混淆)。
     const saved = g_conf.GetRoot().server || {};
     return {
         port: saved.port || g_sys_params.default_port,
@@ -81,6 +84,16 @@ function SaveConfig(cfg) {
 }
 
 // ============================================================ 菜单
+function OpenDshHome() {
+    // dsh 配置/凭证目录: 默认 ~/.dsh, 可用 DSH_HOME 覆盖(见 README)
+    const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+    if (fs.existsSync(dshHome)) {
+        shell.openPath(dshHome).catch((e) => SendErrorToWeb('打开 DSH 配置目录失败: ' + e.message));
+    } else {
+        SendInfoToWeb('DSH 配置目录不存在: ' + dshHome + ' (首次运行 dsh 后自动生成)');
+    }
+}
+
 function CreateMenu() {
     return Menu.buildFromTemplate([
         {
@@ -97,16 +110,14 @@ function CreateMenu() {
         {
             label: '数据',
             submenu: [
-                { label: '打开工作目录', click: () => CallWeb('menu-open-workspace') },
-                { label: '选择工作目录', click: () => CallWeb('menu-choose-workspace') },
-                { type: 'separator' },
+                { label: '打开 DSH 配置目录', click: () => OpenDshHome() },
                 { label: '打开配置目录', click: () => shell.openPath(g_sys_params.local_data_dir) },
             ]
         },
         {
             label: '帮助',
             submenu: [
-                { label: '使用说明', click: () => CallWeb('modal-to-web', ReadFileSync(path.join(__dirname, 'help/help.html'))) },
+                { label: '使用说明', click: () => CallWeb('open-help', pathToFileURL(path.join(__dirname, 'help/help.html')).href) },
                 { label: '关于', click: () => CallWeb('modal-to-web', GetAboutText()) },
             ]
         },
@@ -171,11 +182,12 @@ async function Init() {
 
 async function StartServer(force_cfg = null) {
     const cfg = force_cfg || LoadConfig();
-    MyLog.Info(`启动 dsh 服务: port=${cfg.port} cwd=${cfg.cwd}`);
+    MyLog.Info(`启动 dsh 服务: port=${cfg.port} cwd=${cfg.cwd} httpLog=true`);
     return await g_runner.Start({
         port: cfg.port,
         cwd: cfg.cwd,
         healthTimeoutMs: cfg.healthTimeoutMs,
+        httpLog: true,
     });
 }
 
@@ -261,16 +273,32 @@ function HandleWebMsg(event, msg) {
                 SendToWeb('server-status', await g_runner.Stop());
             },
             "restart-server": async function (v) {
-                const st = await g_runner.Restart({
-                    port: LoadConfig().port,
-                    cwd: LoadConfig().cwd,
-                    healthTimeoutMs: LoadConfig().healthTimeoutMs,
-                });
-                SendToWeb('server-status', st);
-                // 重启成功后刷新内嵌页面, 避免仍显示旧会话/旧状态
-                if (st.state === 'running') {
-                    CallWeb('do-reload-webview');
-                    MyLog.Info('重启完成, 已刷新内嵌 Web UI');
+                SendInfoToWeb('正在重启 dsh 服务 ...');
+                try {
+                    const st = await g_runner.Restart({
+                        port: LoadConfig().port,
+                        cwd: LoadConfig().cwd,
+                        healthTimeoutMs: LoadConfig().healthTimeoutMs,
+                    });
+                    SendToWeb('server-status', st);
+                    // 重启后 Restart 返回的是 starting(健康检查在后台进行), 需等待最终状态
+                    if (st.state === 'running') {
+                        FinishRestart(st);
+                        return;
+                    }
+                    if (st.state === 'error') {
+                        SendErrorToWeb('重启未就绪: ' + (st.error || st.state));
+                        return;
+                    }
+                    // starting: 提示"重启中", 等待 running / error
+                    SendInfoToWeb('重启中, 等待 Web UI 就绪 ...');
+                    const final = await WaitRestartReady(60000);
+                    SendToWeb('server-status', final);
+                    FinishRestart(final);
+                } catch (e) {
+                    MyLog.Error('重启异常: ' + e.message);
+                    SendErrorToWeb('重启异常: ' + e.message);
+                    SendToWeb('server-status', g_runner.GetStatus());
                 }
             },
             "get-server-status": function (v) {
@@ -284,6 +312,13 @@ function HandleWebMsg(event, msg) {
                 SendInfoToWeb('日志已清空');
             },
 
+            // ---- 自定义命令 ----
+            "run-dsh-command": function (v) { RunDshCommand(v); },
+            "stop-dsh-command": function (v) {
+                KillCmdProc();
+                CallWeb('dsh-cmd-done', { code: null, stopped: true });
+            },
+
             // ---- 配置 ----
             "get-config": function (v) {
                 CallWeb('config-loaded', LoadConfig());
@@ -294,22 +329,6 @@ function HandleWebMsg(event, msg) {
                 SendInfoToWeb('配置已保存, 重启服务后生效');
                 CallWeb('config-loaded', LoadConfig());
             },
-            "choose-workspace": async function (v) {
-                const { canceled, filePaths } = await dialog.showOpenDialog(G_MAIN_WINDOW, {
-                    properties: ['openDirectory', 'createDirectory'],
-                    title: '选择 dsh 工作目录(项目根目录)',
-                });
-                if (!canceled && filePaths.length > 0) {
-                    g_conf.Set('cwd', filePaths[0], 'server');
-                    SendInfoToWeb('工作目录已选择: ' + filePaths[0]);
-                }
-                CallWeb('workspace-chosen', canceled ? null : (filePaths[0] || null));
-            },
-            "open-workspace": function (v) {
-                const cfg = LoadConfig();
-                shell.openPath(cfg.cwd).catch((e) => SendErrorToWeb('打开目录失败: ' + e.message));
-            },
-
             // ---- 其他 ----
             "open-in-browser": function (v) {
                 const st = g_runner.GetStatus();
@@ -318,6 +337,10 @@ function HandleWebMsg(event, msg) {
                 } else {
                     SendInfoToWeb('服务未运行, 无法在浏览器打开');
                 }
+            },
+            "open-external": function (v) {
+                const url = String(v || '').trim();
+                if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
             },
             "reload-webview": function (v) {
                 CallWeb('do-reload-webview');
@@ -329,6 +352,98 @@ function HandleWebMsg(event, msg) {
         ProcessWebCall[msg.type](value);
     } catch (error) {
         SendErrorToWeb(error.message);
+    }
+}
+
+// ============================================================ 自定义 dsh 命令
+// 解析命令参数字符串(支持双引号/单引号包裹含空格的参数)
+function ParseCmdArgs(str) {
+    const args = [];
+    const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+    let m;
+    while ((m = re.exec(str)) !== null) {
+        args.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
+    }
+    return args;
+}
+
+// 执行自定义 dsh 命令: 用内置运行时调用 dsh CLI, 输出流式回传界面
+function RunDshCommand(v) {
+    const argsStr = (v && v.args) ? String(v.args).trim() : '';
+    if (!argsStr) {
+        SendErrorToWeb('请输入要执行的 dsh 命令参数');
+        return;
+    }
+    if (g_cmd_proc) {
+        SendErrorToWeb('已有命令正在执行, 请先停止');
+        return;
+    }
+    const runtime = g_runner.ResolveRuntime();
+    if (!runtime) {
+        SendErrorToWeb('未找到可用的 Node.js 运行时, 请先运行 npm run setup');
+        return;
+    }
+
+    const args = ParseCmdArgs(argsStr);
+    const cfg = LoadConfig();
+    const cwd = fs.existsSync(cfg.cwd) ? cfg.cwd : os.homedir();
+    const env = { ...process.env };
+    env.PATH = runtime.nodeDir + path.delimiter + (env.PATH || '');
+    delete env.ELECTRON_RUN_AS_NODE;
+
+    const full = [...runtime.dshArgs, ...args];
+    MyLog.Info(`执行 dsh 命令: ${runtime.node} ${full.join(' ')}`);
+    CallWeb('dsh-cmd-log', { stream: 'sys', line: `$ ${runtime.node} ${full.join(' ')}` });
+
+    let proc;
+    try {
+        proc = spawn(runtime.node, full, {
+            cwd, env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+            shell: false,
+        });
+    } catch (e) {
+        CallWeb('dsh-cmd-log', { stream: 'sys', line: '启动进程失败: ' + e.message });
+        CallWeb('dsh-cmd-done', { code: -1, stopped: false });
+        return;
+    }
+    g_cmd_proc = proc;
+
+    proc.stdout.on('data', (d) => OnCmdOutput('stdout', d));
+    proc.stderr.on('data', (d) => OnCmdOutput('stderr', d));
+    proc.on('error', (e) => {
+        CallWeb('dsh-cmd-log', { stream: 'sys', line: '进程错误: ' + e.message });
+    });
+    proc.on('exit', (code, signal) => {
+        if (g_cmd_proc === proc) g_cmd_proc = null;
+        CallWeb('dsh-cmd-done', { code, signal, stopped: false });
+    });
+}
+
+function OnCmdOutput(stream, data) {
+    const text = data.toString('utf8').replace(/\r/g, '');
+    for (const raw of text.split('\n')) {
+        const line = raw.trimEnd();
+        if (line) CallWeb('dsh-cmd-log', { stream, line });
+    }
+}
+
+// 停止正在执行的 dsh 命令进程(含进程树, 避免残留)
+function KillCmdProc() {
+    if (!g_cmd_proc) return;
+    const proc = g_cmd_proc;
+    g_cmd_proc = null;
+    MyLog.Info(`停止 dsh 命令进程 (pid=${proc.pid})`);
+    if (process.platform === 'win32') {
+        const taskkill = process.env.SystemRoot
+            ? path.join(process.env.SystemRoot, 'System32', 'taskkill.exe')
+            : 'taskkill';
+        try { spawn(taskkill, ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch (e) { /* 忽略 */ }
+        try { proc.kill(); } catch (e) { /* 忽略 */ }
+    } else {
+        try { proc.kill('SIGTERM'); } catch (e) { /* 忽略 */ }
+        try { spawn('pkill', ['-TERM', '-P', String(proc.pid)], { stdio: 'ignore' }); } catch (e) { /* 忽略 */ }
     }
 }
 
@@ -394,6 +509,31 @@ app.on('window-all-closed', () => {
 });
 
 // ============================================================ 其他
+// 等待重启后的最终状态(running / error), 超时按当前状态返回
+function WaitRestartReady(timeoutMs) {
+    return new Promise((resolve) => {
+        const t0 = Date.now();
+        const timer = setInterval(() => {
+            const st = g_runner.GetStatus();
+            if (st.state === 'running' || st.state === 'error' || Date.now() - t0 > timeoutMs) {
+                clearInterval(timer);
+                resolve(st);
+            }
+        }, 800);
+    });
+}
+
+// 重启收尾: 就绪则刷新内嵌页面, 失败则提示
+function FinishRestart(st) {
+    if (st.state === 'running') {
+        CallWeb('do-reload-webview');
+        SendInfoToWeb('重启完成, 已刷新内嵌 Web UI');
+        MyLog.Info('重启完成, 已刷新内嵌 Web UI');
+    } else {
+        SendErrorToWeb('重启未就绪: ' + (st.error || st.state));
+    }
+}
+
 // dsh 运行时信息(顶部工具栏左侧展示)
 function GetRuntimeInfo() {
     const rt = g_runner.ResolveRuntime();
@@ -416,5 +556,7 @@ function GetAboutText() {
       <p>dsh 版本: ${rt ? rt.dshVersion : '-'}</p>
       <p>平台: ${process.platform}-${process.arch}</p>
       <p>DeepSeek Harness 官方仓库: github.com/deepseek-ai/deepseek-harness (MIT)</p>
+      <p>项目主页 (Gitee): gitee.com/xunxun10/deepseek-harness-desktop</p>
+      <p>许可证: MIT License (见项目根 LICENSE 文件); 内置运行时遵循各自开源协议</p>
     </div>`;
 }

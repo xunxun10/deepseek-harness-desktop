@@ -7,8 +7,15 @@
 #   run         准备环境并启动应用(默认命令; run skip-setup 跳过运行时检查)
 #   setup       准备内置运行时(下载 Node.js + 安装 dsh 到 vendor/)
 #   check       校验内置运行时完整性
-#   build       构建当前平台的安装包(Linux: AppImage+tar.gz; Windows: NSIS)
+#   build       构建当前平台的便携包(Linux: tar.gz; Windows: zip), 解压即用
+#               默认压缩级别 1(提速, ARM 上尤为明显), 可用 ELECTRON_BUILDER_COMPRESSION_LEVEL=9 覆盖
 #   pack        构建并压缩为 zip(ARM64 自动分片)
+#   incr        生成增量更新包（基于 dist.files.md5 对比）
+#   incr label  仅生成 dist.files.md5 标签文件
+#   new         小版本 +1（如 0.1.1 -> 0.1.2），末位递增；new major 大版本 +1（0.1.1 -> 0.2.0）
+#   chg         将 change_log.txt 修改时间之后的 git 提交记录追加到最新变更
+#   push        将本地多个 commit squash 后推送到远程
+#   sync        根据 remote_host.yml / .env 配置, 列出本地变更文件并 scp 同步到远程主机(同步前展示并确认)
 #   clean       清理构建产物
 #   help        显示此帮助信息
 # ============================================================
@@ -18,6 +25,10 @@ PKG="$S_DIR/package.json"
 
 function Info(){
     echo -e "\033[32m`date '+%Y-%m-%d %H:%M:%S'` Info: $1\033[0m";
+}
+
+function Warn(){
+    echo -e "\033[33m`date '+%Y-%m-%d %H:%M:%S'` Warn: $1\033[0m";
 }
 
 function Error(){
@@ -38,19 +49,27 @@ function _elapsed() {
 }
 
 function show_help() {
-    sed -n '4,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # ===== 平台检测 =====
+# 是否运行在 Windows(Git Bash / MSYS / Cygwin / 原生)
+function _is_windows() {
+    local os=$(uname -s)
+    [[ "$os" == CYGWIN* || "$os" == MINGW* || "$os" == MSYS* || "$os" == Windows_NT ]]
+}
+
 function _detect_platform() {
     local arch=$(uname -m)
     local os=$(uname -s)
 
-    if [[ "$os" == CYGWIN* || "$os" == MINGW* || "$os" == MSYS* || "$os" == Windows_NT ]]; then
+    if _is_windows; then
         if [ "$arch" == "x86_64" ]; then
             PLATFORM="win"
             BUILD_CMD="npm run dist:win:x64"
             OUTPUT_NAME="deepseek-harness-desktop-win32-x64"
+            BUILD_DIR="win-unpacked"
+            LABEL_FILE="dist.files.md5.win.txt"
         else
             Error "不支持的 Windows 架构: $arch"
             exit 1
@@ -60,10 +79,14 @@ function _detect_platform() {
             PLATFORM="linux.x86"
             BUILD_CMD="npm run dist:linux:x64"
             OUTPUT_NAME="deepseek-harness-desktop-linux-x64"
+            BUILD_DIR="linux-x64-unpacked"
+            LABEL_FILE="dist.files.md5.linux-x64.txt"
         elif [ "$arch" == "aarch64" ]; then
             PLATFORM="arm"
             BUILD_CMD="npm run dist:linux:arm64"
             OUTPUT_NAME="deepseek-harness-desktop-linux-arm64"
+            BUILD_DIR="linux-arm64-unpacked"
+            LABEL_FILE="dist.files.md5.linux-arm64.txt"
         else
             Error "不支持的 Linux 架构: $arch"
             exit 1
@@ -74,16 +97,59 @@ function _detect_platform() {
     fi
 }
 
+# 按平台解析实际解包产物目录(native 构建为 linux-unpacked, 交叉/多架构为 linux-<arch>-unpacked);
+# 成功时设置 SRC_DIR 为绝对路径并返回 0, 失败返回 1
+function _resolve_unpacked() {
+    local dist_dir="$S_DIR/dist"
+    local candidates=""
+    case "$PLATFORM" in
+        arm)       candidates="linux-arm64-unpacked linux-unpacked" ;;
+        linux.x86) candidates="linux-x64-unpacked linux-unpacked" ;;
+        win)       candidates="win-unpacked" ;;
+    esac
+    local n
+    for n in $candidates; do
+        if [ -d "$dist_dir/$n" ]; then
+            SRC_DIR="$dist_dir/$n"
+            return 0
+        fi
+    done
+    # 兜底: 通配查找
+    local d
+    for d in "$dist_dir"/*unpacked*; do
+        if [ -d "$d" ]; then
+            SRC_DIR="$d"
+            return 0
+        fi
+    done
+    SRC_DIR=""
+    return 1
+}
+
 # ===== 准备环境并启动应用 =====
 function run() {
     local t_start=$(date +%s)
     local skip_setup=0
     [ "$1" == "skip-setup" ] && skip_setup=1
 
-    # 前置检查: 安装/构建期工具
+    # 前置检查: node/npm 及版本(本项目要求 Node.js >= 18)
     if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
         Error "未找到 node / npm。请先安装 Node.js >= 18 (安装与构建需要)"
         exit 1
+    fi
+    local node_ver=$(node -v)
+    local node_major=$(echo "$node_ver" | sed 's/^v//' | cut -d. -f1)
+    if [ "$node_major" -lt 18 ]; then
+        if _is_windows; then
+            # Windows: 仅告警不阻断(项目运行时为内置 vendor/node, 系统 Node 仅用于 npm/构建)
+            Warn "当前 Node.js 版本为 $node_ver, 低于推荐的 18, 继续运行。若 npm install / 构建报错请升级:"
+            Warn "  从 https://nodejs.org 下载 LTS 安装包, 或 nvm-windows: nvm install 20 && nvm use 20"
+        else
+            Error "当前 Node.js 版本为 $node_ver, 本项目要求 >= 18。请升级后再运行:"
+            Error "  Debian/Ubuntu(含树莓派 OS): curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt-get install -y nodejs"
+            Error "  或使用 nvm: nvm install 20"
+            exit 1
+        fi
     fi
 
     # 1. 依赖
@@ -110,7 +176,7 @@ function run() {
         Info "检测到 root 用户, 自动追加 --no-sandbox"
         extra="--no-sandbox"
     fi
-    if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    if ! _is_windows && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
         Error "未检测到图形环境 (DISPLAY 为空), Electron 可能无法显示窗口"
     fi
     Info "启动应用 ..."
@@ -137,7 +203,12 @@ function cmd_check() {
 function build() {
     local t_start=$(date +%s)
     _detect_platform
-    Info "平台: $PLATFORM, 执行 $BUILD_CMD ..."
+    # 7-Zip 的 gzip 为单线程, -mx=9 在 ARM 上压缩数百 MB 需数十分钟;
+    # 默认降到级别 1 大幅提速(体积略增), 需更高压缩比时用环境变量覆盖: ELECTRON_BUILDER_COMPRESSION_LEVEL=9
+    if [ -z "${ELECTRON_BUILDER_COMPRESSION_LEVEL:-}" ]; then
+        export ELECTRON_BUILDER_COMPRESSION_LEVEL=1
+    fi
+    Info "平台: $PLATFORM, 执行 $BUILD_CMD (压缩级别 $ELECTRON_BUILDER_COMPRESSION_LEVEL) ..."
     (cd "$S_DIR" && $BUILD_CMD) || CheckOption "$BUILD_CMD 执行失败"
     _elapsed $t_start
 }
@@ -149,31 +220,356 @@ function pack() {
     local version=$(grep '"version"' "$PKG" | head -1 | awk -F '"' '{print $4}')
     local dist_dir="$S_DIR/dist"
 
-    rm -f "$dist_dir/$OUTPUT_NAME"*.zip "$dist_dir/$OUTPUT_NAME"*.z0* 2>/dev/null
+    # 清理历史构建产物(旧 zip/分片/tar.gz/解包目录/builder 配置等),
+    # 避免陈旧文件混入新包, 同时防止重复构建时解包目录残留旧版本文件
+    clean
 
     build
 
-    # 定位解包产物目录 (electron-builder 的目录名随架构/平台变化)
-    local src_dir=""
-    for d in "$dist_dir"/*unpacked*; do
-        [ -d "$d" ] && src_dir="$d" && break
-    done
-    if [ -z "$src_dir" ]; then
+    # 按平台精确匹配解包产物目录(native 构建为 linux-unpacked, 交叉/多架构为 linux-<arch>-unpacked)
+    if ! _resolve_unpacked; then
         Error "未找到解包产物目录 ($dist_dir/*unpacked*)"
         exit 1
     fi
 
-    Info "打包 $src_dir -> $OUTPUT_NAME-$version.zip ..."
+    Info "打包 $SRC_DIR -> $OUTPUT_NAME-$version.zip ..."
     ( cd "$dist_dir" && \
       rm -rf "$OUTPUT_NAME" && \
-      cp -rfa "$(basename "$src_dir")" "$OUTPUT_NAME" && \
+      cp -rfa "$(basename "$SRC_DIR")" "$OUTPUT_NAME" && \
       if [ "$PLATFORM" == "arm" ]; then
-          zip -r -s 40m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME"
+          zip -q -r -s 40m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME"
       else
-          zip -r "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME"
+          zip -q -r "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME"
       fi && \
       rm -rf "$OUTPUT_NAME" ) || CheckOption "打包失败"
 
+    _elapsed $t_start
+}
+
+# ===== 版本号递增 =====
+# 本项目版本形如 <desktop版本>-dsh.<dsh版本> (如 0.1.1-dsh.0.1.0-rc.7),
+# 仅递增 desktop 基础版本, 保留 -dsh. 后缀(该后缀由 scripts/version.js 在 setup 时按 dsh 版本同步)
+function incr_version() {
+    local t_start=$(date +%s)
+    local full_ver=$(grep '"version"' "$PKG" | head -1 | awk -F '"' '{print $4}')
+    if [ -z "$full_ver" ]; then
+        Error "无法读取版本号"
+        exit 1
+    fi
+
+    local ver="$full_ver"
+    local dsh_suffix=""
+    if [[ "$ver" == *"-dsh."* ]]; then
+        dsh_suffix="-dsh.${ver#*-dsh.}"
+        ver="${ver%%-dsh.*}"
+    fi
+
+    local major=$(echo "$ver" | cut -d. -f1)
+    local minor=$(echo "$ver" | cut -d. -f2)
+    local patch=$(echo "$ver" | cut -d. -f3)
+
+    if [ "$1" == "major" ]; then
+        local new_minor=$((minor + 1))
+        local new_ver="$major.$new_minor.0$dsh_suffix"
+        Info "升级大版本（中间位）"
+    else
+        local new_patch=$((patch + 1))
+        local new_ver="$major.$minor.$new_patch$dsh_suffix"
+        Info "升级小版本（末位）"
+    fi
+
+    sed -i "s/\"version\": \"$full_ver\"/\"version\": \"$new_ver\"/" "$PKG"
+    Info "版本号: $full_ver -> $new_ver"
+
+    # 在 change_log.txt 末尾追加空行和新版本信息
+    local changelog="$S_DIR/change_log.txt"
+    echo "" >> "$changelog"
+    echo "$new_ver" >> "$changelog"
+    Info "已更新 $changelog"
+    _elapsed $t_start
+}
+
+# ===== 更新 changelog =====
+function chg() {
+    local t_start=$(date +%s)
+    local changelog="$S_DIR/change_log.txt"
+    local git_dir="$S_DIR"
+
+    # 获取 change_log.txt 的最后修改时间（兼容 Linux/macOS）
+    local mtime
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        mtime=$(stat -f %m "$changelog")
+    else
+        mtime=$(stat -c %Y "$changelog")
+    fi
+
+    # 获取该时间之后的 git 提交记录（排除 merge 提交）
+    local new_entries
+    new_entries=$(cd "$git_dir" && git log --since="@$mtime" --format="- %s" --no-merges --reverse 2>/dev/null)
+
+    if [ -z "$new_entries" ]; then
+        Info "没有新的 git 提交记录"
+        _elapsed $t_start
+        return
+    fi
+
+    Info "发现新的提交记录："
+    echo "$new_entries"
+
+    # 过滤掉已存在于 change_log.txt 中的条目，再追加到文件末尾
+    local filtered=""
+    while IFS= read -r entry; do
+        if ! grep -qF -- "$entry" "$changelog" 2>/dev/null; then
+            filtered="${filtered}${entry}"$'\n'
+        fi
+    done <<< "$new_entries"
+    filtered=${filtered%$'\n'}
+
+    if [ -z "$filtered" ]; then
+        Info "所有条目均已存在，无需追加"
+        _elapsed $t_start
+        return
+    fi
+
+    Info "新增不重复的条目："
+    echo "$filtered"
+
+    echo "" >> "$changelog"
+    echo "$filtered" >> "$changelog"
+
+    local count=$(echo "$filtered" | wc -l)
+    Info "已追加 ${count} 条记录到 change_log.txt"
+    _elapsed $t_start
+}
+
+# ===== 增量更新 =====
+function incr() {
+    _detect_platform
+
+    local t_start=$(date +%s)
+    local label_flag=$1
+    local version=$(grep '"version"' "$PKG" | awk -F '"' '{print $4}')
+
+    if ! _resolve_unpacked; then
+        Error "构建产物目录不存在，请先执行 build 或 pack"
+        exit 1
+    fi
+    local build_dir=$(basename "$SRC_DIR")
+
+    cd "$S_DIR"
+    # 仅生成标签文件
+    if [ -n "$label_flag" ]; then
+        find "./dist/$build_dir/" -type f | xargs md5sum | sort > "$LABEL_FILE"
+        Info "已生成标签文件: $LABEL_FILE"
+        _elapsed $t_start
+        return 0
+    fi
+
+    # 增量对比
+    local new_md5=$(find "./dist/$build_dir/" -type f | xargs md5sum | sort)
+    if [ ! -f "$LABEL_FILE" ]; then
+        Error "标签文件 $LABEL_FILE 不存在，请先用 'incr label' 生成"
+        exit 1
+    fi
+    local old_md5=$(cat "$LABEL_FILE" | sort)
+
+    if [ "$new_md5" == "$old_md5" ]; then
+        Info "文件未变化"
+        _elapsed $t_start
+        return 0
+    fi
+
+    local incr_dir="./dist/incr"
+    local diff_files=$(diff <(echo "$new_md5") <(echo "$old_md5") | grep "^< " | sed -r 's#.*\s\*?./dist#./dist#g')
+    Info "文件有变化:\n$diff_files"
+
+    local arch_str=$(echo "$build_dir" | sed 's/-unpacked$//')
+    local incr_tar_name="deepseek-harness-desktop.$version.${arch_str}.incr.tar.gz.zip"
+
+    rm -rf "$incr_dir" && mkdir -p "$incr_dir"
+    CheckOption "创建增量目录失败"
+
+    local dist_dir=$(readlink -m "./dist/$build_dir")
+    for file in $diff_files; do
+        local abs_file=$(readlink -m "$file")
+        local rel_path=${abs_file#$dist_dir/}
+        local rel_dir=$(dirname "$rel_path")
+        mkdir -p "$incr_dir/$rel_dir"
+        CheckOption "创建增量目录失败"
+        cp "$abs_file" "$incr_dir/$rel_path"
+        CheckOption "复制文件失败"
+    done
+
+    Info "压缩增量文件到 $incr_tar_name"
+    ( cd "$incr_dir" && tar -zcvf "../$incr_tar_name" * )
+    CheckOption "压缩增量包失败"
+
+    # 更新标签文件（md5 信息暂存到 dist 下）
+    echo "$new_md5" > "dist/$LABEL_FILE"
+    _elapsed $t_start
+}
+
+# ===== Squash 并推送 =====
+function push() {
+    local t_start=$(date +%s)
+
+    local branch=$(git rev-parse --abbrev-ref HEAD)
+    Info "当前分支: $branch"
+
+    git fetch origin "$branch"
+    CheckOption "git fetch 失败"
+
+    local ahead=$(git rev-list --count @{u}..HEAD 2>/dev/null)
+    if [ $? -ne 0 ]; then
+        Error "没有上游分支，请先设置 upstream"
+        exit 1
+    fi
+
+    if [ "$ahead" -eq 0 ]; then
+        Info "没有需要推送的提交"
+        _elapsed $t_start
+        return
+    fi
+
+    if [ "$ahead" -eq 1 ]; then
+        Info "仅 1 个提交，直接推送..."
+        git push origin "$branch"
+        CheckOption "git push 失败"
+        Info "推送成功"
+        _elapsed $t_start
+        return
+    fi
+
+    local messages=$(git log --reverse --format="- %s" @{u}..HEAD | awk '!seen[$0]++')
+
+    echo ""
+    echo "以下 $ahead 个提交将被 squash 为 1 个提交："
+    echo "$messages"
+    echo ""
+    read -p "是否继续? (y/N): " confirm
+    if [ "$confirm" != "y" ] && [ "$confirm" != "Y" ]; then
+        Info "已取消"
+        _elapsed $t_start
+        return
+    fi
+
+    Info "本地领先远程 ${ahead} 个提交，开始 squash..."
+
+    git reset --soft HEAD~$ahead
+    CheckOption "git reset 失败"
+
+    local msg=$(echo "$messages"; echo "")
+    git commit -e -m "$msg"
+    CheckOption "git commit 失败"
+
+    Info "Squash 完成，开始推送..."
+    git push --force-with-lease origin "$branch"
+    CheckOption "git push 失败"
+
+    Info "推送成功"
+    _elapsed $t_start
+}
+
+# ===== 远程同步 =====
+# 配置文件: 项目根目录 $S_DIR 下, 位于 .env/ 目录(已被 .gitignore 忽略):
+#   .env/remote_host.yml  远程主机信息
+#
+# remote_host.yml 结构示例:
+#   ip: 192.168.3.78
+#   ssh_port: 2222
+#   project_dir_root: /root/cur_deepseek-harness-desktop
+#   sync_type: svn            # 变更来源: svn(默认) | git
+#   user: root                # 可选, SSH 用户名; 缺省取当前 $USER
+# 注: 同步走 scp, 依赖 SSH 免密登录(密钥已加入远程 authorized_keys), 且远端目录已存在。
+function _yml_get() {  # 简单 yaml 单行解析: _yml_get <file> <key>
+    awk -F: -v key="$2" '
+        { k=$1; gsub(/[ \t\r]/,"",k); if(k==key){ v=substr($0,index($0,":")+1); gsub(/^[ \t]+|[ \t\r"\047]+$/,"",v); print v; exit } }
+    ' "$1"
+}
+
+function sync() {
+    local t_start=$(date +%s)
+    local yml="$S_DIR/.env/remote_host.yml"
+    if [ ! -f "$yml" ]; then
+        Error "缺少远程配置: $yml (含 ip / ssh_port / project_dir_root / sync_type)"
+        exit 1
+    fi
+    local ip=$(_yml_get "$yml" ip)
+    local ssh_port=$(_yml_get "$yml" ssh_port)
+    local proj_root=$(_yml_get "$yml" project_dir_root)
+    [ -z "$proj_root" ] && proj_root=$(_yml_get "$yml" peoject_dir_root)
+    local sync_type=$(_yml_get "$yml" sync_type)
+    local ruser=$(_yml_get "$yml" user)
+    if [ -z "$ruser" ]; then
+        ruser=$USER
+        Warn "remote_host.yml 未配置 user, 将使用本机用户 $ruser; 若远端 SSH 用户不同请补充(如 user: root)"
+    fi
+
+    [ -z "$ip" ]        && { Error "未配置远程 ip"; exit 1; }
+    [ -z "$ssh_port" ]  && ssh_port=22
+    [ -z "$proj_root" ] && { Error "未配置远程项目根目录(project_dir_root)"; exit 1; }
+    [ -z "$sync_type" ] && sync_type=svn
+
+    # ---- 按 sync_type 收集变更文件(相对项目根路径) ----
+    local files=""
+    case "$sync_type" in
+        svn)
+            command -v svn >/dev/null 2>&1 || { Error "sync_type=svn 但未找到 svn 命令"; exit 1; }
+            files=$(cd "$S_DIR" && svn status \
+                | awk '{ c=substr($0,1,1);
+                         if(c=="D" || c=="!") next;          # 忽略已删除/缺失: D(svn delete) 与 !(item 缺失/被删除)
+                         p=substr($0,9); gsub(/\\/,"/",p);  # 剥离状态列(前8字符)并 \ 转为 /
+                         if(p != "") print p }' \
+                | grep -Evi '^(vendor/|node_modules/|dist/|\.git/|\.env)')
+            ;;
+        git)
+            command -v git >/dev/null 2>&1 || { Error "sync_type=git 但未找到 git 命令"; exit 1; }
+            files=$(cd "$S_DIR" && git status --porcelain \
+                | awk '{ c=$1; p=substr($0,4); gsub(/\\/,"/",p);
+                         if(c ~ /^D/) next;              # 排除已删除 D
+                         if(p != "") print p }' \
+                | grep -Evi '^(vendor/|node_modules/|dist/|\.git/|\.env)')
+            ;;
+        *)
+            Error "不支持的 sync_type: $sync_type (支持 svn | git)"
+            exit 1
+            ;;
+    esac
+
+    files=$(echo "$files" | sed '/^$/d' | sort -u)
+    if [ -z "$files" ]; then
+        Info "没有需要同步的变更文件"
+        _elapsed $t_start
+        return 0
+    fi
+
+    # ---- 展示待同步文件并确认 ----
+    local cnt=$(echo "$files" | wc -l | tr -d ' ')
+    Info "以下 ${cnt} 个文件将同步到 ${ruser}@${ip}:${proj_root} (sync_type=$sync_type):"
+    echo "--------------------------------------------------"
+    echo "$files"
+    echo "--------------------------------------------------"
+    echo "(注: vendor/ node_modules/ dist/ .git/ .env 已自动排除; 已删除(D/!)的文件不会同步; 新增(?)的文件会同步)"
+    read -p "是否继续 scp 同步? (y/N): " confirm
+    if [ "$confirm" != "y" ] && [ "$confirm" != "Y" ]; then
+        Info "已取消"
+        _elapsed $t_start
+        return 0
+    fi
+
+    # ---- 执行同步 ----
+    local host="${ruser}@$ip"
+    ( cd "$S_DIR" && while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        if [ ! -f "$f" ]; then
+            Warn "本地文件不存在(可能已删除), 跳过: $f"
+            continue
+        fi
+        # 直接 scp 同步(预期已配置免密登录与远端目录存在)
+        scp -P "$ssh_port" "$f" "${host}:${proj_root}/${f}" || { Error "scp 失败: $f"; exit 1; }
+    done <<< "$files" ) || CheckOption "同步过程中出错"
+
+    Info "同步完成: ${cnt} 个文件 -> ${host}:${proj_root}"
     _elapsed $t_start
 }
 
@@ -187,7 +583,9 @@ function clean() {
            "$S_DIR/dist/"*.AppImage \
            "$S_DIR/dist/"*.tar.gz \
            "$S_DIR/dist/"builder-*.yml \
-           "$S_DIR/dist/"latest*.yml
+           "$S_DIR/dist/"latest*.yml \
+           "$S_DIR/dist/incr" \
+           "$S_DIR/dist.files.md5"*.txt
     Info "清理完成"
     _elapsed $t_start
 }
@@ -203,14 +601,29 @@ case "$1" in
     check)
         cmd_check
         ;;
+    new)
+        incr_version "$2"
+        ;;
+    chg)
+        chg
+        ;;
     build)
         build
         ;;
     pack)
         pack
         ;;
+    incr)
+        incr "$2"
+        ;;
     clean)
         clean
+        ;;
+    push)
+        push
+        ;;
+    sync)
+        sync
         ;;
     help|--help|-h)
         show_help

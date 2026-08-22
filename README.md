@@ -2,7 +2,7 @@
 
 DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh 包**, 打包后**开箱即用**, 无需用户另行安装 Node.js 或 npx 下载。
 
-- 兼容平台: **Linux ARM64(重点)** / Linux x64 / Windows x64 / macOS
+- 兼容平台: **Linux ARM64**/ Linux x64 / Windows x64 
 - 官方 dsh 仓库: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT)
 
 ## 功能
@@ -13,6 +13,21 @@ DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh �
 - 内嵌 Web UI: `<webview>` 加载 `http://127.0.0.1:<port>`, 无需手动打开浏览器
 - 设置: 服务端口 / 工作目录(默认应用目录下 `var/`)/ 自动启动 / 就绪超时
 - 原生菜单 + 快捷操作, 浅色简洁界面
+
+## 使用方式
+
+### 解压即用(便携 / 绿色版)
+
+客户端把 Node.js 运行时与 dsh 一并内置(`vendor/`), **不依赖系统安装 Node.js / npm**, 因此产物解压后即可直接运行:
+
+- **Linux**: 产物本身就是 `tar.gz` 便携包, 解压后直接运行其中的 `deepseek-harness-desktop` 可执行文件即可, 无需安装、无需 root 权限。
+- **Windows**: 产物本身就是便携 zip, 解压后双击其中的 `deepseek-harness-desktop.exe` 即可, 免安装。
+- **首次运行**: 会在可执行文件旁自动创建 `var/` 工作目录(解压目录只读时, 如 Program Files, 回退到用户数据目录),
+  并初始化 dsh profile(1\~3 分钟, 日志实时提示), 之后即开即用。
+- **ARM64 分片**: ARM64 的 zip 会按每段 40MB 分片(`.z01/.z02/...`), 兼容 FAT32 拷贝;
+  解压时请将所有分片与主 zip 放在**同一目录**, 用支持分卷的工具(如 7-Zip)解压, 会自动合并。
+- **卸载/清理**: 运行期数据(密钥、agent 工作区等)保存在用户目录 `~/.dsh` 与 `var/`, 不污染应用目录,
+  删除整个解压目录即可完成卸载。
 
 ## 架构
 
@@ -43,10 +58,18 @@ DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh �
 ```
 
 - `npm run setup` 前会自动执行 `scripts/version.js` 同步版本号(dsh 版本取自 `scripts/setup.js` 中的 `DSH_VERSION`)。
-- 窗口标题、关于对话框、安装包文件名均显示该版本号。
+- 窗口标题、关于对话框、产物文件名均显示该版本号。
 - 如需自定义桌面基础版本: `DESKTOP_VERSION=0.2.0 npm run setup`。
 
 ## 快速开始(开发模式)
+
+> **构建环境要求**: 开发/打包需本机安装 **Node.js >= 18** 与 npm >= 9(建议 Node 20 LTS)。
+> ARM Linux 若版本过低, 会触发 npm 的 EBADENGINE 警告, 且 electron-builder 打包可能失败。
+> 升级示例(Debian/Ubuntu 含树莓派 OS):
+> `curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt-get install -y nodejs`
+>
+> 若需与本机其他项目共存多个 Node 版本, 推荐 **nvm**(支持 ARM Linux):
+> `nvm install 20 && nvm use`(项目内已提供 `.nvmrc`, 会自动切到 Node 20)。
 
 ```bash
 # Linux / macOS / Git Bash 一行启动(自动安装依赖 + 准备内置运行时 + 启动应用)
@@ -64,28 +87,33 @@ npm start
 ```
 
 `dev.sh` 常用命令: `./dev.sh run`(默认, 跳过运行时检查用 `run skip-setup`)、
-`./dev.sh setup`、`./dev.sh check`、`./dev.sh build`(构建当前平台安装包)、
-`./dev.sh pack`(构建并压缩, ARM64 自动分片)、`./dev.sh clean`、`./dev.sh help`。
+`./dev.sh setup`、`./dev.sh check`、`./dev.sh build`(构建当前平台便携包)、
+`./dev.sh pack`(构建并压缩为便携 zip, 解压即用, ARM64 自动分片)、
+`./dev.sh clean`、`./dev.sh help`。
 root 用户下 `run` 会自动追加 `--no-sandbox`。
+`./dev.sh build` 默认使用压缩级别 1(7-Zip gzip 单线程, `-mx=9` 在 ARM 上极慢),
+如需更小体积可用 `ELECTRON_BUILDER_COMPRESSION_LEVEL=9 ./dev.sh build` 覆盖。
 
 > `npm run setup` 仅需联网一次; 之后 `vendor/` 会被 electron-builder 作为
-> `extraResources` 一并打包进安装包, 终端用户无需联网、无需安装 Node.js。
+> `extraResources` 一并打包进便携包, 终端用户无需联网、无需安装 Node.js。
 
 ## 打包
 
-| 目标平台 | 命令 | 说明 |
-| --- | --- | --- |
+| 目标平台        | 命令                         | 说明                          |
+| ----------- | -------------------------- | --------------------------- |
 | Linux ARM64 | `npm run dist:linux:arm64` | 在 **ARM Linux** 主机或 ARM 上执行 |
-| Linux x64 | `npm run dist:linux:x64` | |
-| Windows x64 | `npm run dist:win:x64` | 生成 NSIS 安装包 |
-| 任意(仅目录) | `npm run dist:dir` | 便于快速验证 |
+| Linux x64   | `npm run dist:linux:x64`   | <br />                      |
+| Windows x64 | `npm run dist:win:x64`     | 生成便携 zip(解压即用)              |
+| 任意(仅目录)     | `npm run dist:dir`         | 便于快速验证                      |
 
-产物输出到 `dist/`。Linux 目标为 **AppImage + tar.gz**(不生成 deb 包)。
+产物输出到 `dist/`。Linux 目标为 **tar.gz**、Windows 目标为 **zip**(均不生成 deb / AppImage / NSIS 包)。
+产物命名统一为 `<name>-<版本>-<架构>.tar.gz/.zip`, 例如
+`deepseek-harness-desktop-0.1.0-dsh.0.1.0-rc.7-arm64.tar.gz`、`...-x64.tar.gz`、`...-x64.zip`。
 
 ### ARM Linux 构建说明
 
-- **推荐在 ARM Linux 主机(或 `ubuntu-24.04-arm` 类 ARM runner)上执行**
-  `npm run setup && npm run dist:linux:arm64`, 产出 AppImage / tar.gz。
+- **推荐在 ARM Linux 主机(或** **`ubuntu-24.04-arm`** **类 ARM runner)上执行**
+  `npm run setup && npm run dist:linux:arm64`, 产出 tar.gz 便携包。
 - 仓库内置 GitHub Actions 工作流 [`.github/workflows/build.yml`](.github/workflows/build.yml),
   自动在 ARM64 原生 runner 上构建并上传产物, 无需本地 ARM 机器。
 - 若在 x64 上交叉构建 ARM64(`DSH_TARGET_ARCH=arm64`), dsh 若包含原生模块
@@ -141,13 +169,16 @@ root 用户下 `run` 会自动追加 `--no-sandbox`。
   避免误入库或误打包。
 - 建议: 定期检查 `~/.dsh/.credentials.yaml` 的权限(仅本人可读写); 不要将该文件
   提交到任何代码仓库或分享给他人。
+- 服务仅监听本机: dsh 后台服务(默认端口 3080)只绑定到回环地址
+  `127.0.0.1`(localhost), **不对外网/局域网暴露**, 其他设备无法访问本机 dsh 服务。
+  内嵌 Web UI 与本机浏览器访问均不受影响。
 
 ## 工作目录(var/)
 
-- **默认工作目录 = 应用目录下的 `var/`**(dsh 进程的启动工作目录, agent 默认在此活动):
+- **默认工作目录 = 应用目录下的** **`var/`**(dsh 进程的启动工作目录, agent 默认在此活动):
   - 开发模式: `<项目根>/var`
   - 打包便携版: `<可执行文件目录>/var`
-  - 安装版若安装目录只读(Program Files / AppImage 挂载点等): 自动回退到
+  - 若解压目录只读(如 Program Files / 系统目录等): 自动回退到
     `<用户数据目录>/var`, 并写入日志提示。
 - `var/` 已在 `.gitignore` 中忽略, 且 electron-builder `files` 中显式排除
   (`!var/**`), **不会入库、不会打进安装包**。
@@ -156,20 +187,9 @@ root 用户下 `run` 会自动追加 `--no-sandbox`。
 
 ## 常见问题
 
-- **首次启动慢**: 首次运行 dsh 需初始化 profile 环境(1~3 分钟), 日志会实时提示。
+- **首次启动慢**: 首次运行 dsh 需初始化 profile 环境(1\~3 分钟), 日志会实时提示。
 - **端口被占用**: 设置中更换端口后重启服务。
 - **服务异常**: 查看「日志」选项卡定位问题, 或点击重启。
 - **需要命令行调试**: `npm run setup:check` 校验内置运行时完整性。
-- **dsh 插件解析失败(Windows)**: dsh 依赖目录联接(junction)建立插件扁平链接,
-  指向**虚拟/网络盘**(如沙箱虚拟盘)时可能失效; 安装到真实本地盘即可正常。
 - **代理/离线环境打包**: 首次 `npm run setup` 需联网下载 Node.js 与 dsh; 之后可离线打包。
 
-## 验证记录(2026-08-18, Windows x64 沙箱)
-
-| 项目 | 结果 |
-| --- | --- |
-| `npm install` (electron 22 + electron-builder 24) | ✅ 359 包 |
-| `npm run setup` 下载 Node v22.23.2 + 安装 dsh 0.1.0-rc.7 到 vendor/ | ✅ 530 包, runtime.json 就绪 |
-| `dsh_runner` 生命周期(fake-dsh): 启动/健康检查/日志/停止/重启/KillNow | ✅ 全部通过 |
-| Electron 外壳: 窗口/菜单/preload/IPC/界面加载 | ✅ 无报错 |
-| dsh web 完整启动 | ⚠️ 沙箱虚拟盘限制 junction、拦截内置 node 写用户目录, 真实机器无此问题 |

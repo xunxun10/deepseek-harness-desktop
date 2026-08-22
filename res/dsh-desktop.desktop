@@ -1,0 +1,43 @@
+[Desktop Entry]
+# ============================================================
+# DeepSeek Harness Desktop  Linux 桌面入口模板 (.desktop)
+# ============================================================
+# 【用途】为 portable 版(tar.gz 解压即用)在 Linux 桌面环境中添加入口。
+#
+# 【使用步骤】
+#   1) 【已自动】打包时 electron-builder 会将它拷到产物 resources/extres/ 下
+#      (与 vendor 一样, 由 package.json 的 extraResources 配置)。
+#      产物内实际路径: <解压目录>/resources/extres/dsh-desktop.desktop
+#      与 <解压目录>/resources/extres/dsh-desktop-256.png。
+#   2) 编辑本文件, 将下列两处 {{...}} 占位符替换为实际绝对路径:
+#        {{EXEC}} —— 可执行文件的绝对路径,
+#                    例如 /opt/deepseek-harness-desktop/deepseek-harness-desktop
+#        {{ICON}} —— 图标文件(png)的绝对路径,
+#                    例如 /opt/deepseek-harness-desktop/resources/extres/dsh-desktop-256.png
+#   3) 用户级安装(无需 root):
+#        mkdir -p ~/.local/share/applications
+#        cp dsh-desktop.desktop ~/.local/share/applications/
+#        update-desktop-database ~/.local/share/applications/
+#      或系统级安装(root): cp 到 /usr/share/applications/ 后 update-desktop-database。
+#
+# 【注意】
+#   - 若应用以 root 运行, 程序会自动追加 --no-sandbox(见 dev.sh);
+#     桌面启动若遇到 Chromium 沙箱报错, 可手动在 {{EXEC}} 后追加 --no-sandbox。
+#   - 可执行文件名字以实际产物为准: deepseek-harness-desktop(见
+#     package.json 的 executableName)。
+# ============================================================
+
+Type=Application
+Version=1.0
+Name=DeepSeek Harness Desktop
+Name[zh_CN]=DeepSeek Harness 桌面客户端
+GenericName=AI Agent Development Desktop
+GenericName[zh_CN]=AI Agent 开发客户端
+Comment=内置 Node.js 与 dsh 运行时的 DeepSeek Harness 桌面客户端
+Comment[zh_CN]=内置 Node.js 与 dsh 运行时的 DeepSeek Harness 桌面客户端
+Exec={{EXEC}}
+Icon={{ICON}}
+Terminal=false
+Categories=Development;IDE;Utility;
+StartupNotify=false
+StartupWMClass=deepseek-harness-desktop

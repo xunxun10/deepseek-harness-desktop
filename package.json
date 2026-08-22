@@ -1,6 +1,6 @@
 {
   "name": "deepseek-harness-desktop",
-  "version": "0.1.0-dsh.0.1.0-rc.7",
+  "version": "0.1.2-dsh.0.1.1-rc.2",
   "description": "DeepSeek Harness 桌面客户端：内置 Node.js 与 dsh 运行时，开箱即用，兼容 ARM Linux / x64 Linux / Windows",
   "main": "main.js",
   "author": "deepseek-harness-desktop",
@@ -30,6 +30,8 @@
   "build": {
     "appId": "com.deepseek.harness.desktop",
     "productName": "DeepSeek Harness Desktop",
+    "artifactName": "${name}-${version}-${arch}.${ext}",
+    "executableName": "deepseek-harness-desktop",
     "directories": {
       "output": "dist"
     },
@@ -41,6 +43,7 @@
       "!*.lock",
       "!dev.sh",
       "!.gitattributes",
+      "!.nvmrc",
       "!scripts/**",
       "!vendor/**",
       "!var/**",
@@ -60,12 +63,20 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "res/img/dsh-desktop-256.png",
+        "to": "extres/dsh-desktop-256.png"
+      },
+      {
+        "from": "res/dsh-desktop.desktop",
+        "to": "extres/dsh-desktop.desktop"
       }
     ],
     "win": {
       "target": [
         {
-          "target": "nsis",
+          "target": "zip",
           "arch": [
             "x64"
           ]
@@ -73,29 +84,10 @@
       ],
       "icon": "res/img/dsh-desktop.ico"
     },
-    "nsis": {
-      "oneClick": false,
-      "allowElevation": true,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "DeepSeek Harness Desktop"
-    },
     "linux": {
       "target": [
         {
-          "target": "AppImage",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
-        },
-        {
-          "target": "tar.gz",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
+          "target": "tar.gz"
         }
       ],
       "icon": "res/img",

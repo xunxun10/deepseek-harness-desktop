@@ -22,7 +22,9 @@ class MyConf {
 
     Reload() {
         try {
-            this.parsed = JSON.parse(fs.readFileSync(this.cfg_path, 'utf8'));
+            // 剥离 UTF-8 BOM(部分编辑器保存时会添加, 否则 JSON.parse 会失败)
+            const raw = fs.readFileSync(this.cfg_path, 'utf8').replace(/^\uFEFF/, '');
+            this.parsed = JSON.parse(raw);
         } catch (e) {
             this.parsed = {};
         }
