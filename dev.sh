@@ -203,6 +203,8 @@ function cmd_check() {
 function build() {
     local t_start=$(date +%s)
     _detect_platform
+    # 先清理历史构建产物(旧 tar.gz/zip/解包目录等), 避免 dist 残留多个版本的包
+    clean
     # 7-Zip 的 gzip 为单线程, -mx=9 在 ARM 上压缩数百 MB 需数十分钟;
     # 默认降到级别 1 大幅提速(体积略增), 需更高压缩比时用环境变量覆盖: ELECTRON_BUILDER_COMPRESSION_LEVEL=9
     if [ -z "${ELECTRON_BUILDER_COMPRESSION_LEVEL:-}" ]; then

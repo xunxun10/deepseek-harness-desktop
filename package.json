@@ -30,7 +30,7 @@
   "build": {
     "appId": "com.deepseek.harness.desktop",
     "productName": "DeepSeek Harness Desktop",
-    "artifactName": "${name}-${version}-${arch}.${ext}",
+    "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
     "executableName": "deepseek-harness-desktop",
     "directories": {
       "output": "dist"
