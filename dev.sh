@@ -7,9 +7,8 @@
 #   run         准备环境并启动应用(默认命令; run skip-setup 跳过运行时检查)
 #   setup       准备内置运行时(下载 Node.js + 安装 dsh 到 vendor/)
 #   check       校验内置运行时完整性
-#   build       构建当前平台的便携包(Linux: tar.gz; Windows: zip), 解压即用
-#               默认压缩级别 1(提速, ARM 上尤为明显), 可用 ELECTRON_BUILDER_COMPRESSION_LEVEL=9 覆盖
-#   pack        构建并压缩为 zip(ARM64 自动分片)
+#   build       仅构建解包目录(用于本地运行/增量更新), 不生成发行压缩包
+#   pack        构建解包目录并分卷压缩为 zip 发布包(逐片: Windows<=98MB; Linux<=40MB)
 #   incr        生成增量更新包（基于 dist.files.md5 对比）
 #   incr label  仅生成 dist.files.md5 标签文件
 #   new         小版本 +1（如 0.1.1 -> 0.1.2），末位递增；new major 大版本 +1（0.1.1 -> 0.2.0）
@@ -200,6 +199,7 @@ function cmd_check() {
 }
 
 # ===== 构建 =====
+# 仅构建解包目录(--dir), 不生成 tar.gz/zip 压缩包; pack 复用本函数后再自行分卷打包
 function build() {
     local t_start=$(date +%s)
     _detect_platform
@@ -210,8 +210,9 @@ function build() {
     if [ -z "${ELECTRON_BUILDER_COMPRESSION_LEVEL:-}" ]; then
         export ELECTRON_BUILDER_COMPRESSION_LEVEL=1
     fi
-    Info "平台: $PLATFORM, 执行 $BUILD_CMD (压缩级别 $ELECTRON_BUILDER_COMPRESSION_LEVEL) ..."
-    (cd "$S_DIR" && $BUILD_CMD) || CheckOption "$BUILD_CMD 执行失败"
+    local cmd="$BUILD_CMD -- --dir"
+    Info "平台: $PLATFORM, 执行 $cmd (仅解包目录, 不生成压缩包) ..."
+    (cd "$S_DIR" && $cmd) || CheckOption "$BUILD_CMD 执行失败"
     _elapsed $t_start
 }
 
@@ -222,10 +223,7 @@ function pack() {
     local version=$(grep '"version"' "$PKG" | head -1 | awk -F '"' '{print $4}')
     local dist_dir="$S_DIR/dist"
 
-    # 清理历史构建产物(旧 zip/分片/tar.gz/解包目录/builder 配置等),
-    # 避免陈旧文件混入新包, 同时防止重复构建时解包目录残留旧版本文件
-    clean
-
+    # build 仅产出解包目录(内部已 clean), pack 负责分卷打成发布 zip
     build
 
     # 按平台精确匹配解包产物目录(native 构建为 linux-unpacked, 交叉/多架构为 linux-<arch>-unpacked)
@@ -235,15 +233,34 @@ function pack() {
     fi
 
     Info "打包 $SRC_DIR -> $OUTPUT_NAME-$version.zip ..."
-    ( cd "$dist_dir" && \
-      rm -rf "$OUTPUT_NAME" && \
-      cp -rfa "$(basename "$SRC_DIR")" "$OUTPUT_NAME" && \
-      if [ "$PLATFORM" == "arm" ]; then
-          zip -q -r -s 40m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME"
-      else
-          zip -q -r "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME"
-      fi && \
-      rm -rf "$OUTPUT_NAME" ) || CheckOption "打包失败"
+    local src_name=$(basename "$SRC_DIR")
+    # 清掉同名的旧分卷(含 7za 生成的 .zip.001/.002), 否则 7za 会把已存在分卷当作"多卷更新"而报"尚未实现"
+    rm -f "$dist_dir/$OUTPUT_NAME-$version.zip"*
+    # 将解包目录改名为临时打包目录(用 mv 避免整树复制, 操作完再 mv 回恢复)
+    ( cd "$dist_dir" && rm -rf "$OUTPUT_NAME" && mv "$src_name" "$OUTPUT_NAME" ) \
+        || { Error "重命名解包目录失败"; exit 1; }
+
+    local zip_ok=1
+    if [ "$PLATFORM" == "win" ]; then
+        # Windows Git Bash 无 zip, 用 electron-builder 自带的 7zip-bin 里的 7za 分卷创建 zip, 每片 <= 98MB
+        local ZA="$S_DIR/node_modules/7zip-bin/win/x64/7za.exe"
+        if [ ! -f "$ZA" ]; then
+            Error "未找到 7za: $ZA (请先执行 npm install 以安装 7zip-bin)"
+            ( cd "$dist_dir" && rm -rf "$src_name" && mv "$OUTPUT_NAME" "$src_name" ) >/dev/null 2>&1
+            exit 1
+        fi
+        Info "Windows: 使用 7za 分卷 zip, 每片不超过 98MB ..."
+        ( cd "$dist_dir" && "$ZA" a -tzip -v98m -mx=1 -y "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
+    else
+        # Linux x64 / ARM64: 原生 zip 分卷, 每片 <= 40MB
+        Info "Linux: 使用 zip 分卷, 每片不超过 40MB ..."
+        ( cd "$dist_dir" && zip -q -r -s 40m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
+    fi
+
+    # 把临时打包目录恢复为原名(解包目录), 成功/失败都恢复
+    ( cd "$dist_dir" && rm -rf "$src_name" && mv "$OUTPUT_NAME" "$src_name" ) \
+        || { Error "恢复解包目录失败"; exit 1; }
+    [ "$zip_ok" == "1" ] || CheckOption "打包失败"
 
     _elapsed $t_start
 }
@@ -582,6 +599,7 @@ function clean() {
     rm -rf "$S_DIR/dist/"*unpacked* \
            "$S_DIR/dist/"*.zip \
            "$S_DIR/dist/"*.z0* \
+           "$S_DIR/dist/"*.zip.[0-9][0-9][0-9] \
            "$S_DIR/dist/"*.AppImage \
            "$S_DIR/dist/"*.tar.gz \
            "$S_DIR/dist/"builder-*.yml \
