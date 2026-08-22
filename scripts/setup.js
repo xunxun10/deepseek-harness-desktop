@@ -22,7 +22,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync, execSync, spawnSync } = require('child_process');
+const { execFileSync, execSync, spawnSync, spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const VENDOR = path.join(ROOT, 'vendor');
@@ -63,6 +63,40 @@ function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { stdio: 'inherit', ...opts });
   if (r.status !== 0) throw new Error(`命令失败(${r.status}): ${cmd} ${args.join(' ')}`);
   return r;
+}
+
+// 流式执行: 实时透传 stdout/stderr(保持安装过程可见), 同时累计 stderr 供末尾解析 npm timing 摘要
+function runStream(cmd, args, opts = {}) {
+  log('$ ' + cmd + ' ' + args.join(' '));
+  return new Promise((resolve, reject) => {
+    const r = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    r.stdout.on('data', (d) => process.stdout.write(d));
+    r.stderr.on('data', (d) => { process.stderr.write(d); stderr += d; });
+    r.on('error', reject);
+    r.on('close', (code) => resolve({ status: code, stderr }));
+  });
+}
+
+// 从 npm timing 输出的 stderr 中解析各阶段耗时, 打印耗时 Top, 帮助定位安装卡点
+function printNpmTiming(stderr) {
+  const re = /npm timing ([^\s]+) Completed in ([0-9.]+)ms/g;
+  const rows = [];
+  let m;
+  while ((m = re.exec(String(stderr))) !== null) rows.push({ stage: m[1], ms: parseFloat(m[2]) });
+  if (!rows.length) return;
+  rows.sort((a, b) => b.ms - a.ms);
+  log('npm 各阶段耗时 (Top ' + Math.min(rows.length, 12) + '):');
+  for (const r of rows.slice(0, 12)) {
+    const label = r.ms >= 60000 ? (r.ms / 60000).toFixed(1) + 'm' : Math.round(r.ms) + 'ms';
+    console.log('  ' + String(label).padStart(8) + '  ' + r.stage);
+  }
+}
+
+// 失败时打印 stderr 末尾若干行, 便于看到真正的报错
+function printTail(stderr, n = 15) {
+  const lines = String(stderr || '').split('\n').filter(Boolean);
+  if (lines.length) console.warn('  (stderr 末尾):\n  ' + lines.slice(-n).join('\n  '));
 }
 
 function extract(zipPath, destDir, srcDirName) {
@@ -179,7 +213,7 @@ function ensureNode() {
 }
 
 // ---------- 2. dsh ----------
-function ensureDsh() {
+async function ensureDsh() {
   const dshDir = path.join(VENDOR, 'dsh');
   const metaFile = path.join(VENDOR, 'dsh.meta.json');
   const dshCliJs = path.join(dshDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
@@ -229,12 +263,27 @@ function ensureDsh() {
     npm_config_fund: 'false',
     npm_config_update_notifier: 'false',
   };
+  // 用 --loglevel=timing 捕获 npm 各阶段耗时, 安装过程中实时滚动输出, 结束打印耗时 Top
+  const npmTimingArgs = ['--loglevel', 'timing'];
+  let rt;
   try {
-    run(nodeBin, npmArgs, { env: npmEnv });
+    rt = await runStream(nodeBin, npmArgs.concat(npmTimingArgs), { env: npmEnv });
+    if (rt.status !== 0) {
+      printTail(rt.stderr);
+      throw new Error(`命令失败(${rt.status}): ${nodeBin} ${npmArgs.join(' ')}`);
+    }
+    printNpmTiming(rt.stderr);
   } catch (e) {
     warn(`使用内置 node 安装失败: ${e.message}`);
     warn('回退到系统 npm 安装 ...');
-    run('npm', ['install', '--prefix', dshDir, '--no-audit', '--no-fund', `@deepseek-ai/dsh@${DSH_VERSION}`], { env: npmEnv });
+    const fallbackArgs = ['install', '--prefix', dshDir, '--no-audit', '--no-fund',
+      `@deepseek-ai/dsh@${DSH_VERSION}`].concat(npmTimingArgs);
+    rt = await runStream('npm', fallbackArgs, { env: npmEnv });
+    if (rt.status !== 0) {
+      printTail(rt.stderr);
+      throw new Error(`系统 npm 安装失败(${rt.status})`);
+    }
+    printNpmTiming(rt.stderr);
   }
 
   if (!fs.existsSync(dshCliJs)) {
@@ -291,21 +340,19 @@ function check() {
 }
 
 // ---------- 主流程 ----------
-function main() {
+async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--check')) { check(); return; }
 
   crossPlatformCheck();
   fs.mkdirSync(VENDOR, { recursive: true });
   ensureNode();
-  ensureDsh();
+  await ensureDsh();
   writeRuntime();
   log('完成。可执行 npm start 启动应用, 或 npm run dist:* 打包。');
 }
 
-try {
-  main();
-} catch (e) {
-  err(e.message);
+main().catch((e) => {
+  err(e && e.message || String(e));
   process.exitCode = 1;
-}
+});

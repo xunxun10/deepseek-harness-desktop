@@ -477,8 +477,45 @@ function BindEvents() {
     $('msg-close').addEventListener('click', HideMsgModal);
     $('msg-ok').addEventListener('click', HideMsgModal);
 
-    // webview 事件
+    // ---- webview 内植入 AbortSignal.any polyfill ----
     const wv = $('dsh-webview');
+    // dsh 前端(0.1.x)会调用 AbortSignal.any, 而 Electron 22(Chromium 108) 未实现。
+    // preload 运行在隔离世界中, 注入内容对页面主世界不可见, 因此这里改为在
+    // dom-ready 后通过 executeJavaScript 直接注入到主世界(不动 nodeIntegration/contextIsolation 安全设置)。
+    // 提交动作在页面加载完成之后才触发, 此时注入已生效, 时机充足。
+    const kAbortSignalAnyPolyfill = [
+        '(function(){',
+        "  if (typeof window === 'undefined' || !window.AbortSignal) return;",
+        "  if (typeof window.AbortSignal.any === 'function') return;",
+        '  window.AbortSignal.any = function(signals){',
+        '    var ctrl = new AbortController();',
+        '    var list = Array.from(signals || []);',
+        '    var done = false;',
+        '    for (var i = 0; i < list.length; i++){',
+        '      var s = list[i];',
+        '      if (!s) continue;',
+        '      if (s.aborted){ done = true; ctrl.abort(s.reason); break; }',
+        '      if (typeof s.addEventListener === "function"){',
+        '        (function(sig){',
+        '          sig.addEventListener("abort", function(){',
+        '            if (done) return;',
+        '            done = true;',
+        '            ctrl.abort(sig.reason);',
+        '          }, { once: true });',
+        '        })(s);',
+        '      }',
+        '    }',
+        '    return ctrl.signal;',
+        '  };',
+        '})();'
+    ].join('\n');
+    wv.addEventListener('dom-ready', () => {
+        try {
+            wv.executeJavaScript(kAbortSignalAnyPolyfill, true).catch(() => {});
+        } catch (e) { /* 页面尚未就绪时忽略 */ }
+    });
+
+    // webview 事件
     wv.addEventListener('did-fail-load', (e) => {
         if (e.errorCode !== -3) { // -3 = aborted
             SetBottomInfo('Web UI 加载失败: ' + e.errorDescription);
