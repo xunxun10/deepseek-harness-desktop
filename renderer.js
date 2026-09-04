@@ -75,6 +75,9 @@ if (typeof window.electronAPI != 'undefined') {
             "config-loaded": function (v) {
                 g_state.config = v;
                 FillSettingsForm(v);
+                // 极简模式状态持久化在主进程配置文件, 启动时据此恢复界面与菜单
+                ApplyCompactMode(!!v.compactMode);
+                if (v.compactMode) CallSys('apply-compact-menu', true);
             },
             "runtime-info": function (v) {
                 $('tl-dsh-ver').textContent = v.dshVersion;
@@ -405,8 +408,25 @@ function StartClock() {
     }, 1000);
 }
 
+// ------------------------------------------------------------ 极简模式
+// 极简模式: 只保留标签栏与内容区, 其余(顶部工具栏/侧边栏/底部状态栏)隐藏
+function ApplyCompactMode(enable) {
+    document.body.classList.toggle('compact-mode', enable);
+    $('btn-restore').style.display = enable ? '' : 'none';
+}
+
 // ------------------------------------------------------------ 事件绑定
 function BindEvents() {
+    // 极简模式: 本地切换界面, 持久化与菜单显隐由主进程处理(随配置保存)
+    $('btn-compact').addEventListener('click', () => {
+        ApplyCompactMode(true);
+        CallSys('set-compact-mode', true);
+    });
+    $('btn-restore').addEventListener('click', () => {
+        ApplyCompactMode(false);
+        CallSys('set-compact-mode', false);
+    });
+
     // 左侧面板整体折叠/展开(状态记忆到 localStorage)
     if (localStorage.getItem('left-panel-collapsed') === '1') {
         document.body.classList.add('panel-collapsed');

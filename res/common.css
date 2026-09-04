@@ -217,6 +217,29 @@ body.panel-collapsed #left-panel { display: none; }
 
 .tab-content { flex: 1; min-height: 0; display: flex; position: relative; }
 
+/* 恢复完整按钮(极简模式下显示在标签栏右侧) */
+#btn-restore {
+    margin-left: auto;
+    align-self: center;             /* 相对标签栏垂直居中, 保证上下间隔均衡 */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 8px;
+    height: 24px;
+    line-height: 1;
+}
+#btn-restore svg { display: block; }
+
+/* ============ 极简模式 ============ */
+/* 隐藏顶部工具栏、左侧面板、底部状态栏, 只保留标签栏及其下方内容区 */
+body.compact-mode #top-toolbar,
+body.compact-mode #left-panel,
+body.compact-mode #bottom-status { display: none; }
+/* 极简模式下标签栏空白区域可拖动窗口, 标签与恢复按钮保持可点击 */
+body.compact-mode #tab-bar { -webkit-app-region: drag; }
+body.compact-mode #tab-bar .tab,
+body.compact-mode #tab-bar #btn-restore { -webkit-app-region: no-drag; }
+
 /* webview 嵌入 */
 #dsh-webview { flex: 1; border: none; }
 

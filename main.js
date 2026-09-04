@@ -71,6 +71,7 @@ function LoadConfig() {
         cwd: saved.cwd || g_sys_params.default_cwd,
         autoStart: saved.autoStart !== false,   // 默认 true
         healthTimeoutMs: saved.healthTimeoutMs || 180000,
+        compactMode: !!saved.compactMode,       // 极简模式(持久化, 不随服务重启)
     };
 }
 
@@ -229,7 +230,23 @@ const createWindow = async () => {
 
     await Init();
     Menu.setApplicationMenu(CreateMenu());
+    // 启动时按已持久化的极简模式状态同步菜单显隐(此时应用菜单已就绪)
+    if (LoadConfig().compactMode) ApplyCompactMenu(true);
 };
+
+// ============================================================ 极简模式
+// 极简模式下隐藏应用菜单栏, 恢复完整界面时重新显示
+function ApplyCompactMenu(enabled) {
+    if (!G_MAIN_WINDOW || G_MAIN_WINDOW.isDestroyed()) return;
+    G_MAIN_WINDOW.setAutoHideMenuBar(!!enabled);
+    G_MAIN_WINDOW.setMenuBarVisibility(!enabled);
+}
+
+// 保存极简模式状态到配置文件, 并同步菜单显隐(重启后通过配置恢复)
+function SetCompactMode(enabled) {
+    g_conf.Set('compactMode', !!enabled, 'server');
+    ApplyCompactMenu(enabled);
+}
 
 // ============================================================ 发送消息给前台
 function SendToWeb(name, data) {
@@ -329,6 +346,9 @@ function HandleWebMsg(event, msg) {
                 SendInfoToWeb('配置已保存, 重启服务后生效');
                 CallWeb('config-loaded', LoadConfig());
             },
+            // ---- 极简模式 ----
+            "set-compact-mode": function (v) { SetCompactMode(v); },
+            "apply-compact-menu": function (v) { ApplyCompactMenu(v); },
             // ---- 其他 ----
             "open-in-browser": function (v) {
                 const st = g_runner.GetStatus();
