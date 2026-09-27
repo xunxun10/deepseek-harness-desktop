@@ -27,6 +27,10 @@
     "electron-builder": "^26.0.0",
     "node-gyp": "^9.4.0"
   },
+  "overrides": {
+    "@noble/hashes": "1.8.0",
+    "isbinaryfile": "4.0.10"
+  },
   "build": {
     "appId": "com.deepseek.harness.desktop",
     "productName": "DeepSeek Harness Desktop",
