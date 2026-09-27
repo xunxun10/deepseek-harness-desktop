@@ -38,6 +38,7 @@ class DshRunner {
         this.proc = null;
         this.state = 'stopped';      // stopped | starting | running | error | stopping
         this.port = 0;
+        this.authUrl = '';           // dsh web 启动时打印的带 token 认证地址(浏览器会话认证)
         this.pid = 0;
         this.startTime = 0;
         this.healthTimer = null;
@@ -124,7 +125,9 @@ class DshRunner {
         return {
             state: this.state,
             port: this.port,
-            url: this.state === 'running' ? `http://127.0.0.1:${this.port}` : '',
+            // 优先返回 dsh web 打印的带 token 认证地址(浏览器会话认证);
+            // 尚未捕获到该地址时回退到裸地址(兼容旧版本 dsh 无认证)。
+            url: this.state === 'running' ? (this.authUrl || `http://127.0.0.1:${this.port}`) : '',
             pid: this.pid,
             startTime: this.startTime,
             exitCode: this.exitCode,
@@ -284,12 +287,25 @@ class DshRunner {
         return this.GetStatus();
     }
 
+    // 从 dsh web 启动输出中捕捉带 token 的认证地址(dsh ≥0.1.7 浏览器会话认证):
+    //  dsh web: http://127.0.0.1:<port>/?token=<launchToken>
+    // 该地址用于 Web UI 首次鉴权(签发持久 cookie), 之后普通访问即可。
+    MaybeCaptureAuthUrl(line) {
+        const m = line.match(/dsh web:\s*(https?:\/\/\S+)/);
+        if (m && m[1] !== this.authUrl) {
+            this.authUrl = m[1];
+            MyLog.Info(`捕获 dsh web 认证地址: ${this.authUrl}`);
+            this.EmitStatus();
+        }
+    }
+
     OnProcOutput(stream, data) {
         const text = data.toString('utf8').replace(/\r/g, '');
         const lines = text.split('\n');
         for (const raw of lines) {
             const line = raw.trimEnd();
             if (!line) continue;
+            this.MaybeCaptureAuthUrl(line);
             if (this.httpLog) {
                 const out = this.FormatHttpLog(line);
                 if (out === null) continue;   // undici 噪音行(连接/尾帧等)丢弃
