@@ -28,7 +28,7 @@ const ROOT = path.resolve(__dirname, '..');
 const VENDOR = path.join(ROOT, 'vendor');
 // Node 版本要求: 部分 dsh 传递依赖(如 @earendil-works/pi-ai)要求 >=22.19.0, 故取 v22 最新 LTS
 const NODE_VERSION = process.env.DSH_NODE_VERSION || 'v22.23.2';
-const DSH_VERSION = process.env.DSH_VERSION || '0.1.1-rc.2';
+const DSH_VERSION = process.env.DSH_VERSION || '0.1.7-rc.2';
 
 // ---------- 目标平台解析 ----------
 const HOST_PLATFORM = process.platform;   // win32 | linux | darwin

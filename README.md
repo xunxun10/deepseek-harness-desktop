@@ -34,20 +34,23 @@ DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh �
 ## 架构
 
 ```
-┌──────────────────────────── 渲染进程(界面) ────────────────────────────┐
-│  index.html + renderer.js   顶部工具栏 / 左侧信息面板 / Web 内嵌 / 日志   │
-└───────────────▲─────────────────────────────────────────▲──────────────┘
-                │ CallSys('send-to-bgsys', {type,data})    │ CallWeb('send-to-web', {type,data})
-┌───────────────┴─────────────────────────────────────────┴──────────────┐
-│  preload.js  contextBridge.exposeInMainWorld('electronAPI', ...)        │
-└─────────────────────────────────────────────────────────────────────────┘
-┌──────────────────────────────── 主进程(后台) ────────────────────────────┐
-│  main.js          IPC 分发 / 配置 / 菜单 / 窗口                           │
-│  util/dsh_runner  dsh 子进程管理(内置 node+dsh → 回退系统 npx)            │
-└─────────────────────────────────────────────────────────────────────────┘
-┌──────────────────────────────── 运行时 ─────────────────────────────────┐
-│  vendor/node  内置 Node.js       vendor/dsh  内置 @deepseek-ai/dsh       │
-└─────────────────────────────────────────────────────────────────────────┘
+[ 渲染进程(界面) ]
+  · index.html + renderer.js — 顶部工具栏 / 左侧信息面板 / Web 内嵌 / 日志
+        │  CallSys('send-to-bgsys')  → 主进程
+        │  CallWeb('send-to-web')    ← 主进程
+        ▼
+[ preload.js ]
+  · contextBridge.exposeInMainWorld('electronAPI', ...)
+        │  IPC
+        ▼
+[ 主进程(后台) ]
+  · main.js          IPC 分发 / 配置 / 菜单 / 窗口
+  · util/dsh_runner  dsh 子进程管理 (内置 node+dsh → 回退系统 npx)
+        │  执行 / 输出
+        ▼
+[ 运行时 ]
+  · vendor/node  内置 Node.js
+  · vendor/dsh   内置 @deepseek-ai/dsh
 ```
 
 ## 版本号
