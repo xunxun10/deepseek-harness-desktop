@@ -1,6 +1,6 @@
 {
   "name": "deepseek-harness-desktop",
-  "version": "0.1.5-dsh.0.1.7-rc.2",
+  "version": "0.1.5-dsh.0.2.1-rc.5",
   "description": "DeepSeek Harness 桌面客户端：内置 Node.js 与 dsh 运行时，开箱即用，兼容 ARM Linux / x64 Linux / Windows",
   "main": "main.js",
   "author": "deepseek-harness-desktop",
@@ -34,7 +34,7 @@
   "build": {
     "appId": "com.deepseek.harness.desktop",
     "productName": "DeepSeek Harness Desktop",
-    "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
+    "artifactName": "${name}-${os}-${arch}-${version}.${ext}",
     "executableName": "deepseek-harness-desktop",
     "directories": {
       "output": "dist"

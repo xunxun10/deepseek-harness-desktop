@@ -8,7 +8,7 @@
 #   setup       准备内置运行时(下载 Node.js + 安装 dsh 到 vendor/)
 #   check       校验内置运行时完整性
 #   build       仅构建解包目录(用于本地运行/增量更新), 不生成发行压缩包
-#   pack        构建解包目录并分卷压缩为 zip 发布包(逐片: Windows<=98MB; Linux<=40MB)
+#   pack        构建解包目录并分卷压缩为 zip 发布包(逐片: Windows<=99MB; Linux<=99MB)
 #   incr        生成增量更新包（基于 dist.files.md5 对比）
 #   incr label  仅生成 dist.files.md5 标签文件
 #   new         小版本 +1（如 0.1.1 -> 0.1.2），末位递增；new major 大版本 +1（0.1.1 -> 0.2.0）
@@ -66,7 +66,7 @@ function _detect_platform() {
         if [ "$arch" == "x86_64" ]; then
             PLATFORM="win"
             BUILD_CMD="npm run dist:win:x64"
-            OUTPUT_NAME="deepseek-harness-desktop-win32-x64"
+            OUTPUT_NAME="deepseek-harness-desktop-win-x64"
             BUILD_DIR="win-unpacked"
             LABEL_FILE="dist.files.md5.win.txt"
         else
@@ -205,6 +205,9 @@ function build() {
     _detect_platform
     # 先清理历史构建产物(旧 tar.gz/zip/解包目录等), 避免 dist 残留多个版本的包
     clean
+    # electron-builder 解压到 <name>-unpacked.tmp 后再重命名; 若上次构建异常残留 .tmp, 
+    # 重命名会因目录已存在而报 EPERM, 故构建前额外清理
+    rm -rf "$S_DIR/dist/"*unpacked.tmp
     # 7-Zip 的 gzip 为单线程, -mx=9 在 ARM 上压缩数百 MB 需数十分钟;
     # 默认降到级别 1 大幅提速(体积略增), 需更高压缩比时用环境变量覆盖: ELECTRON_BUILDER_COMPRESSION_LEVEL=9
     if [ -z "${ELECTRON_BUILDER_COMPRESSION_LEVEL:-}" ]; then
@@ -212,7 +215,23 @@ function build() {
     fi
     local cmd="$BUILD_CMD -- --dir"
     Info "平台: $PLATFORM, 执行 $cmd (仅解包目录, 不生成压缩包) ..."
-    (cd "$S_DIR" && $cmd) || CheckOption "$BUILD_CMD 执行失败"
+    # electron-builder 解压 Electron 到 <app>-unpacked.tmp 后 rename; Windows 上若刚解压的
+    # exe/dll 恰被 Defender 等实时扫描锁定, rename 会偶发 EPERM. 重跑一次(全新 .tmp)通常即过.
+    local tries=1 max_tries=3
+    while true; do
+        if ( cd "$S_DIR" && $cmd ); then
+            break
+        fi
+        if [ "$tries" -ge "$max_tries" ]; then
+            CheckOption "$BUILD_CMD 执行失败"
+            break
+        fi
+        Info "#$tries rename/文件锁竞争疑因导致构建失败, 清理后重试(第 $((tries+1))/$max_tries 次)..."
+        # 清掉本次残留的 .tmp, 令下次解压使用全新目录, 避免旧锁影晌
+        rm -rf "$S_DIR/dist/"*.tmp
+        tries=$((tries+1))
+        sleep 2
+    done
     _elapsed $t_start
 }
 
@@ -242,19 +261,38 @@ function pack() {
 
     local zip_ok=1
     if [ "$PLATFORM" == "win" ]; then
-        # Windows Git Bash 无 zip, 用 electron-builder 自带的 7zip-bin 里的 7za 分卷创建 zip, 每片 <= 98MB
-        local ZA="$S_DIR/node_modules/7zip-bin/win/x64/7za.exe"
-        if [ ! -f "$ZA" ]; then
-            Error "未找到 7za: $ZA (请先执行 npm install 以安装 7zip-bin)"
+        # Windows Git Bash 无 zip, 用 7za 分卷创建 zip, 每片 <= 99MB
+        # electron-builder 26 起不再内置 7zip-bin 依赖, 7za 按需下载到其缓存目录;
+        # 依次探测缓存 7za -> 旧版 node_modules/7zip-bin, 兼容新旧两种安装布局
+        local ZA=""
+        for cand in \
+            "$HOME/.cache/electron-builder/7zip@1.0.0/7zip-win-x64-a34pt/bin/7za.exe" \
+            "$HOME/.cache/electron-builder" \
+            "$LOCALAPPDATA/electron-builder/Cache" \
+            "$HOME/AppData/Local/electron-builder/Cache" \
+            "$S_DIR/node_modules/7zip-bin/win/x64/7za.exe"
+        do
+            if [ -f "$cand" ]; then
+                ZA="$cand"
+                break
+            fi
+            # 缓存根目录下递归查找任意 7za.exe(Linux/Win 缓存布局各有差异)
+            if [ -d "$cand" ]; then
+                ZA=$(find "$cand" -name '7za.exe' 2>/dev/null | head -1)
+                if [ -n "$ZA" ]; then break; fi
+            fi
+        done
+        if [ -z "$ZA" ]; then
+            Error "未找到 7za (请先执行 npm run dist:* 让 electron-builder 下载 7zip 到缓存)"
             ( cd "$dist_dir" && rm -rf "$src_name" && mv "$OUTPUT_NAME" "$src_name" ) >/dev/null 2>&1
             exit 1
         fi
-        Info "Windows: 使用 7za 分卷 zip, 每片不超过 98MB ..."
-        ( cd "$dist_dir" && "$ZA" a -tzip -v98m -mx=1 -y "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
+        Info "Windows: 使用 7za($ZA) 分卷 zip, 每片不超过 99MB ..."
+        ( cd "$dist_dir" && "$ZA" a -tzip -v99m -mx=1 -y "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
     else
-        # Linux x64 / ARM64: 原生 zip 分卷, 每片 <= 40MB
-        Info "Linux: 使用 zip 分卷, 每片不超过 40MB ..."
-        ( cd "$dist_dir" && zip -q -r -s 40m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
+        # Linux x64 / ARM64: 原生 zip 分卷, 每片 <= 99MB
+        Info "Linux: 使用 zip 分卷, 每片不超过 99MB ..."
+        ( cd "$dist_dir" && zip -q -r -s 99m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
     fi
 
     # 把临时打包目录恢复为原名(解包目录), 成功/失败都恢复
