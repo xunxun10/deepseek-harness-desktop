@@ -72,6 +72,8 @@ function LoadConfig() {
         autoStart: saved.autoStart !== false,   // 默认 true
         healthTimeoutMs: saved.healthTimeoutMs || 180000,
         compactMode: !!saved.compactMode,       // 极简模式(持久化, 不随服务重启)
+        perfRender: saved.perfRender || 'auto', // 长会话渲染优化: auto/full/safe/off
+        arch: process.arch,                     // 只读运行时信息, 供前端判断默认策略(不持久化)
     };
 }
 
@@ -82,6 +84,11 @@ function SaveConfig(cfg) {
     g_conf.Set('cwd', new_cwd, 'server');
     g_conf.Set('autoStart', !!cfg.autoStart, 'server');
     g_conf.Set('healthTimeoutMs', Number(cfg.healthTimeoutMs) || 180000, 'server');
+    // 长会话渲染优化: 白名单校验; 未传时保留原值(兼容旧前端)
+    if (cfg.perfRender !== undefined) {
+        const perf_render = ['auto', 'full', 'safe', 'off'].includes(cfg.perfRender) ? cfg.perfRender : 'auto';
+        g_conf.Set('perfRender', perf_render, 'server');
+    }
 }
 
 // ============================================================ 菜单
@@ -143,7 +150,7 @@ async function Init() {
     g_sys_params.default_cwd = g_var_dir;
 
     g_conf = new MyConf(path.join(g_sys_params.local_data_dir, g_sys_params.config_file_name), {
-        server: { port: 3080, cwd: g_var_dir, autoStart: true, healthTimeoutMs: 180000 }
+        server: { port: 3080, cwd: g_var_dir, autoStart: true, healthTimeoutMs: 180000, perfRender: 'auto' }
     });
 
     // 迁移旧默认工作目录: 历史版本把默认值(用户主目录)或开发产物路径写入了配置,
@@ -343,7 +350,7 @@ function HandleWebMsg(event, msg) {
             },
             "set-config": function (v) {
                 SaveConfig(v);
-                SendInfoToWeb('配置已保存, 重启服务后生效');
+                SendInfoToWeb('配置已保存(渲染优化立即生效, 端口/超时需重启服务)');
                 CallWeb('config-loaded', LoadConfig());
             },
             // ---- 极简模式 ----

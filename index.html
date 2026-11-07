@@ -140,6 +140,16 @@
           <div class="form-row">
             <label class="inline-label"><input type="checkbox" id="cfg-auto-start"> 应用启动时自动启动 dsh 服务</label>
           </div>
+          <div class="form-row">
+            <label>长会话渲染优化</label>
+            <select id="cfg-perf-render">
+              <option value="auto">自动(ARM 设备开启)</option>
+              <option value="full">开启: 全部消息行</option>
+              <option value="safe">开启: 仅工作步骤行</option>
+              <option value="off">关闭</option>
+            </select>
+            <div class="form-tip">消息很多时输入卡顿可开启: 跳过离屏消息的样式计算、布局与绘制。若出现代码块菜单/tooltip 被裁剪, 请改用「仅工作步骤行」或关闭(切换后立即生效)</div>
+          </div>
         </div>
         <div class="modal-footer">
           <button class="top-btn" id="settings-cancel">取消</button>

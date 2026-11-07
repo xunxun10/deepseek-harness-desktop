@@ -370,6 +370,18 @@ body.compact-mode #tab-bar #btn-restore { -webkit-app-region: no-drag; }
     outline: none;
     transition: border-color .15s;
 }
+.form-row select {
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12.5px;
+    outline: none;
+    background: #fff;
+    color: inherit;
+    transition: border-color .15s;
+}
+.form-row select:focus { border-color: var(--accent); }
 .form-row input:focus { border-color: var(--accent); }
 .form-tip { font-size: 11px; color: var(--text-sub); margin-top: 5px; }
 .form-note { font-size: 12px; line-height: 1.6; color: var(--text-main, #333); background: var(--panel-bg, #f3f5f8); border: 1px solid var(--border-sub, #d9dee7); border-radius: 6px; padding: 8px 10px; margin-bottom: 14px; }

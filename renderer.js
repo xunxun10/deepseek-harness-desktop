@@ -10,6 +10,9 @@ let g_state = {
     lastUrl: '',           // 已加载的 webview 地址
     uptimeTimer: null,
     clockTimer: null,
+    perfMode: 'auto',      // 长会话渲染优化档位(auto/full/safe/off)
+    perfCssKey: null,      // 已注入 webview 的 CSS key(用于移除/切换)
+    perfCssSeq: 0,         // 注入序号, 防止异步切换时旧结果覆盖新结果
 };
 
 let g_cmdRunning = false;  // 自定义 dsh 命令是否正在执行
@@ -78,6 +81,8 @@ if (typeof window.electronAPI != 'undefined') {
                 // 极简模式状态持久化在主进程配置文件, 启动时据此恢复界面与菜单
                 ApplyCompactMode(!!v.compactMode);
                 if (v.compactMode) CallSys('apply-compact-menu', true);
+                // 长会话渲染优化(切换后立即生效, 无需重启服务)
+                ApplyPerfRender(v.perfRender || 'auto');
             },
             "runtime-info": function (v) {
                 $('tl-dsh-ver').textContent = v.dshVersion;
@@ -311,6 +316,7 @@ function FillSettingsForm(cfg) {
     $('cfg-port').value = cfg.port;
     $('cfg-health-timeout').value = Math.round((cfg.healthTimeoutMs || 180000) / 1000);
     $('cfg-auto-start').checked = !!cfg.autoStart;
+    $('cfg-perf-render').value = cfg.perfRender || 'auto';
 }
 
 function ShowModal(title, html) {
@@ -415,6 +421,60 @@ function ApplyCompactMode(enable) {
     $('btn-restore').style.display = enable ? '' : 'none';
 }
 
+// ------------------------------------------------------------ 长会话渲染优化
+// dsh 的消息流是全量渲染(无虚拟化), 长会话下按键引发的样式计算/布局成本
+// 会随 DOM 规模增长。这里向 webview 注入 content-visibility, 让离屏消息行
+// 跳过样式计算、布局与绘制, 从而降低每次按键的固定开销。
+// 注意: content-visibility 隐含 layout/style/paint containment, 极端情况下
+// 可能裁剪行内浮层(代码块菜单/tooltip), 因此提供 safe 档(仅工作步骤行)。
+const PERF_CSS = {
+    // 安全档: 只处理工作步骤行(折叠后高度固定、内容自包含)
+    safe: '[data-chat-flow-kind="turn-process"]{content-visibility:auto;contain-intrinsic-size:auto 40px;}',
+    // 激进档: 所有消息行, 排除最后 3 行(保证当前输入上下文与滚动锚点正常)
+    full: '[data-chat-flow] > [data-chat-flow-key]:not(:nth-last-child(-n+3)){content-visibility:auto;contain-intrinsic-size:auto 320px;}',
+};
+
+// auto 档按运行架构决定: ARM 设备默认开启(硬件余量更小, 更早超过可感知阈值)
+function ResolvePerfMode(mode) {
+    const arch = String((g_state.config && g_state.config.arch) || '');
+    if (!mode || mode === 'auto') return (arch === 'arm64' || arch === 'arm') ? 'full' : 'off';
+    return mode;
+}
+
+function WebviewUrl(wv) {
+    try { return wv.getURL() || ''; } catch (e) { return ''; }  // 未 attached/未 dom-ready 时会抛错
+}
+
+// 应用(或关闭)渲染优化; 页面尚未加载时只记录档位, 由 dom-ready 事件再注入
+async function ApplyPerfRender(mode) {
+    const wv = $('dsh-webview');
+    g_state.perfMode = mode || 'auto';
+    const seq = ++g_state.perfCssSeq;
+
+    // 先移除上一次注入的样式(切换档位/关闭); 页面已重载时移除会失败, 忽略即可
+    if (g_state.perfCssKey) {
+        const old_key = g_state.perfCssKey;
+        g_state.perfCssKey = null;
+        try { await wv.removeInsertedCSS(old_key); } catch (e) { }
+        if (seq !== g_state.perfCssSeq) return;  // 期间又切了档位, 交给最新一次调用
+    }
+
+    const effective = ResolvePerfMode(g_state.perfMode);
+    if (effective === 'off' || !WebviewUrl(wv)) return;
+
+    try {
+        const key = await wv.insertCSS(PERF_CSS[effective]);
+        if (seq !== g_state.perfCssSeq) {  // 竞态: 期间档位又变了
+            try { await wv.removeInsertedCSS(key); } catch (e) { }
+            return;
+        }
+        g_state.perfCssKey = key;
+        console.debug('perf-render: ' + effective + ' 已应用');
+    } catch (e) {
+        console.warn('perf-render 注入失败: ' + e.message);
+    }
+}
+
 // ------------------------------------------------------------ 事件绑定
 function BindEvents() {
     // 极简模式: 本地切换界面, 持久化与菜单显隐由主进程处理(随配置保存)
@@ -487,6 +547,7 @@ function BindEvents() {
             port: parseInt($('cfg-port').value, 10) || 3080,
             healthTimeoutMs: (parseInt($('cfg-health-timeout').value, 10) || 180) * 1000,
             autoStart: $('cfg-auto-start').checked,
+            perfRender: $('cfg-perf-render').value,
         };
         CallSys('set-config', cfg);
         HideModal();
@@ -508,6 +569,11 @@ function BindEvents() {
     });
     wv.addEventListener('page-title-updated', (e) => {
         // 可选择性使用
+    });
+    // 页面(重)加载后, 之前注入的 CSS 随导航失效: 清空 key 并按当前档位重新注入
+    wv.addEventListener('dom-ready', () => {
+        g_state.perfCssKey = null;
+        ApplyPerfRender(g_state.perfMode);
     });
 
     // 拦截界面内 <a> 链接点击: 阻止主界面被导航跳走(否则无法跳回), 改为系统浏览器打开
