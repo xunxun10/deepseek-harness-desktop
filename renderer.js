@@ -13,6 +13,7 @@ let g_state = {
     perfMode: 'auto',      // 长会话渲染优化档位(auto/full/safe/off)
     perfCssKey: null,      // 已注入 webview 的 CSS key(用于移除/切换)
     perfCssSeq: 0,         // 注入序号, 防止异步切换时旧结果覆盖新结果
+    perfDocSeq: 0,         // webview 文档序号(dom-ready 自增), 防止自检打在上一个文档上
 };
 
 let g_cmdRunning = false;  // 自定义 dsh 命令是否正在执行
@@ -427,18 +428,91 @@ function ApplyCompactMode(enable) {
 // 跳过样式计算、布局与绘制, 从而降低每次按键的固定开销。
 // 注意: content-visibility 隐含 layout/style/paint containment, 极端情况下
 // 可能裁剪行内浮层(代码块菜单/tooltip), 因此提供 safe 档(仅工作步骤行)。
-const PERF_CSS = {
-    // 安全档: 只处理工作步骤行(折叠后高度固定、内容自包含)
-    safe: '[data-chat-flow-kind="turn-process"]{content-visibility:auto;contain-intrinsic-size:auto 40px;}',
-    // 激进档: 所有消息行, 排除最后 3 行(保证当前输入上下文与滚动锚点正常)
-    full: '[data-chat-flow] > [data-chat-flow-key]:not(:nth-last-child(-n+3)){content-visibility:auto;contain-intrinsic-size:auto 320px;}',
+// 纯选择器, 供自检执行 querySelectorAll 使用; 不能带声明块, 否则会被当成
+// 非法选择器抛 SyntaxError
+const PERF_SELECTOR = {
+    // 安全档: 只处理工作步骤相关行(结构自包含), 用户/助手主消息行不参与,
+    // 因此 dsh 的定位锚点与回合导航几何保持真实尺寸, 跳位风险更低
+    safe: [
+        '[data-chat-flow] [data-chat-flow-kind="turn-process"]:not([hidden])',
+        '[data-chat-flow] [data-chat-group-key]:not([hidden])',
+        '[data-chat-flow] [data-step-process-content] [data-chat-flow-key]:not([hidden])',
+    ].join(','),
+    // 激进档: 所有消息行。注意 dsh 用 SlotOutlet 给 flow 包了一层
+    // div[data-slot="conversation.chat.flow"](display:contents), 行不是
+    // [data-chat-flow] 的直接子代, 因此必须用后代选择器(用 > 会匹配不到)
+    full: '[data-chat-flow] [data-chat-flow-key]:not([hidden])',
 };
 
-// auto 档按运行架构决定: ARM 设备默认开启(硬件余量更小, 更早超过可感知阈值)
+const PERF_CSS = {
+    safe: PERF_SELECTOR.safe + '{content-visibility:auto;contain-intrinsic-block-size:auto 80px;}',
+    full: PERF_SELECTOR.full + '{content-visibility:auto;contain-intrinsic-block-size:auto 140px;}',
+};
+
+// auto 档按运行架构决定: ARM 设备默认开启(硬件余量更小, 更早超过可感知阈值);
+// 默认用 safe 档, 由用户按实测结果再切到 full
 function ResolvePerfMode(mode) {
     const arch = String((g_state.config && g_state.config.arch) || '');
-    if (!mode || mode === 'auto') return (arch === 'arm64' || arch === 'arm') ? 'full' : 'off';
+    if (!mode || mode === 'auto') return (arch === 'arm64' || arch === 'arm') ? 'safe' : 'off';
     return mode;
+}
+
+function PerfModeLabel(effective) {
+    if (effective === 'full') return '当前: 已启用(全部消息行)';
+    if (effective === 'safe') return '当前: 已启用(仅工作步骤行)';
+    return '当前: 未启用';
+}
+
+// 诊断日志: 同时写到主界面控制台和主进程日志(终端可见)
+function PerfLog(msg) {
+    console.info(msg);
+    try { CallSys('renderer-log', msg); } catch (e) { }
+}
+
+function PerfWarn(msg) {
+    console.warn(msg);
+    try { CallSys('renderer-log', msg); } catch (e) { }
+}
+
+// 更新设置弹窗里的"当前: ..."状态行; hits 为 undefined 时只显示档位,
+// null 表示还没打开会话
+function UpdatePerfState(effective, hits) {
+    const el = $('cfg-perf-render-state');
+    if (!el) return;
+    let text = PerfModeLabel(effective);
+    if (hits === null) text += ' · 等待会话';
+    else if (hits !== undefined) text += ' · 命中 ' + hits + ' 行';
+    el.textContent = text;
+}
+
+// 选择器命中自检: dsh 升级后 DOM 层级可能变化, 命中数为 0 时在控制台告警,
+// 避免优化"静默失效"。selector 必须是纯选择器(不能带声明块), 否则 querySelectorAll
+// 会抛 SyntaxError, Electron 会在终端刷 GUEST_VIEW_MANAGER_CALL 错误
+async function ProbePerfSelector(wv, selector, seq, docSeq) {
+    if (seq !== g_state.perfCssSeq || docSeq !== g_state.perfDocSeq) return;
+    try {
+        // total 用于区分"dsh 结构变了"和"这轮对话本来就没有工作步骤"
+        const info = await wv.executeJavaScript(
+            '(() => ({ flow: !!document.querySelector("[data-chat-flow]"),' +
+            ' total: document.querySelectorAll("[data-chat-flow] [data-chat-flow-key]:not([hidden])").length,' +
+            ' hits: document.querySelectorAll(' + JSON.stringify(selector) + ').length }))()');
+        if (seq !== g_state.perfCssSeq || docSeq !== g_state.perfDocSeq) return;
+        const effective = ResolvePerfMode(g_state.perfMode);
+        if (!info.flow) {
+            UpdatePerfState(effective, null);
+            PerfLog('perf-render: 已注入, 但当前还没有打开会话');
+            return;
+        }
+        UpdatePerfState(effective, info.hits);
+        PerfLog('perf-render: 命中 ' + info.hits + ' 个消息行(总行数 ' + info.total + ')');
+        // safe 档在没有工作步骤的会话里命中 0 是正常的, 只有 full 档才能用
+        // "总数>0 但命中 0" 判断选择器失效
+        if (effective === 'full' && info.total > 0 && info.hits === 0) {
+            PerfWarn('perf-render: 选择器未命中任何消息行, 渲染优化未生效');
+        }
+    } catch (e) {
+        PerfLog('perf-render: 自检未能执行(' + e.message + ')');
+    }
 }
 
 function WebviewUrl(wv) {
@@ -450,6 +524,8 @@ async function ApplyPerfRender(mode) {
     const wv = $('dsh-webview');
     g_state.perfMode = mode || 'auto';
     const seq = ++g_state.perfCssSeq;
+    const effective = ResolvePerfMode(g_state.perfMode);
+    UpdatePerfState(effective);
 
     // 先移除上一次注入的样式(切换档位/关闭); 页面已重载时移除会失败, 忽略即可
     if (g_state.perfCssKey) {
@@ -459,8 +535,20 @@ async function ApplyPerfRender(mode) {
         if (seq !== g_state.perfCssSeq) return;  // 期间又切了档位, 交给最新一次调用
     }
 
-    const effective = ResolvePerfMode(g_state.perfMode);
-    if (effective === 'off' || !WebviewUrl(wv)) return;
+    const page_url = WebviewUrl(wv);
+    if (effective === 'off') {
+        if (g_state.config) {
+            PerfLog('perf-render: 未启用(档位=' + g_state.perfMode +
+                ', 架构=' + (g_state.config.arch || '未知') + ')');
+        } else {
+            PerfLog('perf-render: 配置尚未加载, 暂不启用');
+        }
+        return;
+    }
+    if (!page_url) {
+        PerfLog('perf-render: ' + effective + ' 已选, 等待 webview 加载后再注入');
+        return;
+    }
 
     try {
         const key = await wv.insertCSS(PERF_CSS[effective]);
@@ -469,9 +557,13 @@ async function ApplyPerfRender(mode) {
             return;
         }
         g_state.perfCssKey = key;
-        console.debug('perf-render: ' + effective + ' 已应用');
+        PerfLog('perf-render: ' + effective + ' 已应用(等待自检)');
+        // 延迟自检: 刚注入时可能尚未打开会话, 因而没有消息行; 用文档序号判断
+        // 页面是否已重载, 避免把脚本打到已销毁的旧上下文
+        const docSeq = g_state.perfDocSeq;
+        setTimeout(() => ProbePerfSelector(wv, PERF_SELECTOR[effective], seq, docSeq), 1500);
     } catch (e) {
-        console.warn('perf-render 注入失败: ' + e.message);
+        PerfWarn('perf-render 注入失败: ' + e.message);
     }
 }
 
@@ -573,6 +665,7 @@ function BindEvents() {
     // 页面(重)加载后, 之前注入的 CSS 随导航失效: 清空 key 并按当前档位重新注入
     wv.addEventListener('dom-ready', () => {
         g_state.perfCssKey = null;
+        g_state.perfDocSeq++;  // 新文档, 让旧文档上排队/未完成的自检失效
         ApplyPerfRender(g_state.perfMode);
     });
 

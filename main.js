@@ -349,14 +349,21 @@ function HandleWebMsg(event, msg) {
                 CallWeb('runtime-info', GetRuntimeInfo());
             },
             "set-config": function (v) {
+                const prev_perf = LoadConfig().perfRender;
                 SaveConfig(v);
-                SendInfoToWeb('配置已保存(渲染优化立即生效, 端口/超时需重启服务)');
+                if (v && v.perfRender !== undefined && v.perfRender !== prev_perf) {
+                    SendInfoToWeb('配置已保存(渲染优化已切换, 立即生效; 端口/超时需重启服务)');
+                } else {
+                    SendInfoToWeb('配置已保存, 重启服务后生效');
+                }
                 CallWeb('config-loaded', LoadConfig());
             },
             // ---- 极简模式 ----
             "set-compact-mode": function (v) { SetCompactMode(v); },
             "apply-compact-menu": function (v) { ApplyCompactMenu(v); },
             // ---- 其他 ----
+            // 前台诊断日志(长会话渲染优化等)转到主进程日志, 便于在终端查看
+            "renderer-log": function (v) { MyLog.Info('renderer: ' + String(v == null ? '' : v)); },
             "open-in-browser": function (v) {
                 const st = g_runner.GetStatus();
                 if (st.state === 'running') {
