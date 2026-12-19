@@ -103,7 +103,7 @@ root 用户下 `run` 会自动追加 `--no-sandbox`。
 - 推荐在 ARM Linux 主机(或 `ubuntu-24.04-arm` 类 ARM runner)上执行
   `npm run setup && npm run dist:linux:arm64`, 产出 tar.gz 便携包。
 - 仓库内置 GitHub Actions 工作流 [`.github/workflows/build.yml`](.github/workflows/build.yml),
-  自动在 ARM64 原生 runner 上构建并上传产物, 无需本地 ARM 机器。
+  自动在 ARM64 原生 runner 上构建并上传产物, 打 `v*` 标签时会同时发布到 GitHub Release, 无需本地 ARM 机器。
 - 若在 x64 上交叉构建 ARM64(`DSH_TARGET_ARCH=arm64`), dsh 的原生模块
   (如 `node-addon-require-builtin`) 会按主机平台安装, 可能不适用于目标平台;
   因此**交叉构建仅适用于无原生模块的场景**。
@@ -117,12 +117,15 @@ root 用户下 `run` 会自动追加 `--no-sandbox`。
 ### CI: GitHub Actions 与 Gitee
 
 - 本仓库内置 `.github/workflows/build.yml`, 仅在 GitHub 托管时生效:
-  - `workflow_dispatch`: 手动 Run workflow;
-  - `push tags: ['v*']`: 推送如 `v0.1.0-dsh.0.1.0-rc.7` 标签自动构建;
-  - 使用 `ubuntu-24.04-arm` 原生 ARM64 runner 构建 Linux ARM64 产物。
+  - `workflow_dispatch`: 手动 Run workflow, 仅构建并上传 Actions artifacts, 不发布 Release;
+  - `push tags: ['v*']`: 推送如 `v0.1.6-dsh.0.2.1-rc.5` 标签后, 自动构建 Linux ARM64 / Linux x64 / Windows x64 并创建 GitHub Release、上传各平台产物; 已有同名 Release 时会覆盖上传产物并更新说明;
+  - Release 说明从 `change_log.txt` 中提取对应版本段落, 未找到时使用 GitHub 自动生成的 release notes;
+  - 使用 `ubuntu-24.04-arm` 原生 ARM64 runner 构建 Linux ARM64 产物, `ubuntu-24.04` 构建 Linux x64, `windows-2022` 构建 Windows x64。
+- 发布方式: 确认 `package.json` 版本与 `change_log.txt` 已同步并提交推送后, 执行 `./dev.sh release`,
+  脚本会检查工作区、分支同步与变更日志, 创建并推送 `v<版本>` tag 触发自动构建与 Release。
 - Gitee 对应功能是 **Gitee Go**(配置目录 `.workflow/*.yml` 或 Web 配置),
-  但其公共构建机以 x86 为主, 无原生 ARM64 runner; ARM 包需自建构建机或 QEMU 模拟,
-  原生模块场景不可靠。ARM Linux 构建建议优先使用 GitHub Actions。
+  已有 Release 插件可自动发版, 但其公共构建机以 x86 为主, 无原生 ARM64 runner;
+  ARM 包需自建构建机或 QEMU 模拟, 原生模块场景不可靠。ARM Linux 构建与 Release 建议优先使用 GitHub Actions。
 
 ## 目录结构
 

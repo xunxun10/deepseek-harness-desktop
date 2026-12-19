@@ -8,12 +8,13 @@
 #   setup       准备内置运行时(下载 Node.js + 安装 dsh 到 vendor/)
 #   check       校验内置运行时完整性
 #   build       仅构建解包目录(用于本地运行/增量更新), 不生成发行压缩包
-#   pack        构建解包目录并分卷压缩为 zip 发布包(逐片: Windows<=99MB; Linux<=99MB)
+#   pack        构建解包目录并分卷压缩为 zip 发布包(逐片: Windows<=200MB; Linux<=200MB)
 #   incr        生成增量更新包（基于 dist.files.md5 对比）
 #   incr label  仅生成 dist.files.md5 标签文件
 #   new         小版本 +1（如 0.1.1 -> 0.1.2），末位递增；new major 大版本 +1（0.1.1 -> 0.2.0）
 #   chg         将 change_log.txt 修改时间之后的 git 提交记录追加到最新变更
 #   push        将本地多个 commit squash 后推送到远程
+#   release     检查工作区、分支同步和 change_log 后创建并推送 v<版本> tag，触发 GitHub Actions 自动构建并发布 Release
 #   sync        根据 remote_host.yml / .env 配置, 列出本地变更文件并 scp 同步到远程主机(同步前展示并确认)
 #   clean       清理构建产物
 #   help        显示此帮助信息
@@ -48,7 +49,7 @@ function _elapsed() {
 }
 
 function show_help() {
-    sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # ===== 平台检测 =====
@@ -261,7 +262,7 @@ function pack() {
 
     local zip_ok=1
     if [ "$PLATFORM" == "win" ]; then
-        # Windows Git Bash 无 zip, 用 7za 分卷创建 zip, 每片 <= 99MB
+        # Windows Git Bash 无 zip, 用 7za 分卷创建 zip, 每片 <= 200MB
         # electron-builder 26 起不再内置 7zip-bin 依赖, 7za 按需下载到其缓存目录;
         # 依次探测缓存 7za -> 旧版 node_modules/7zip-bin, 兼容新旧两种安装布局
         local ZA=""
@@ -287,12 +288,12 @@ function pack() {
             ( cd "$dist_dir" && rm -rf "$src_name" && mv "$OUTPUT_NAME" "$src_name" ) >/dev/null 2>&1
             exit 1
         fi
-        Info "Windows: 使用 7za($ZA) 分卷 zip, 每片不超过 99MB ..."
-        ( cd "$dist_dir" && "$ZA" a -tzip -v99m -mx=1 -y "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
+        Info "Windows: 使用 7za($ZA) 分卷 zip, 每片不超过 200MB ..."
+        ( cd "$dist_dir" && "$ZA" a -tzip -v200m -mx=1 -y "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
     else
-        # Linux x64 / ARM64: 原生 zip 分卷, 每片 <= 99MB
-        Info "Linux: 使用 zip 分卷, 每片不超过 99MB ..."
-        ( cd "$dist_dir" && zip -q -r -s 99m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
+        # Linux x64 / ARM64: 原生 zip 分卷, 每片 <= 200MB
+        Info "Linux: 使用 zip 分卷, 每片不超过 200MB ..."
+        ( cd "$dist_dir" && zip -q -r -s 200m "$OUTPUT_NAME-$version.zip" "$OUTPUT_NAME" ) || zip_ok=0
     fi
 
     # 把临时打包目录恢复为原名(解包目录), 成功/失败都恢复
@@ -527,6 +528,107 @@ function push() {
     _elapsed $t_start
 }
 
+# ===== 发布: 创建并推送 v<版本> tag, 触发 GitHub Actions 构建并发布 Release =====
+function release(){
+    local t_start=$(date +%s)
+
+    cd "$S_DIR" || exit 1
+
+    local version=$(grep '"version"' "$PKG" | head -1 | awk -F '"' '{print $4}')
+    if [ -z "$version" ]; then
+        Error "无法读取版本号"
+        exit 1
+    fi
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+        Error "版本号格式不支持: $version（期望 x.y.z 或 x.y.z-预发布标识）"
+        exit 1
+    fi
+    local dsh_version
+    dsh_version=$(sed -n "s/^const DSH_VERSION = process.env.DSH_VERSION || '\\([^']*\\)';.*/\\1/p" "$S_DIR/scripts/setup.js" | head -1)
+    if [ -n "$dsh_version" ] && [[ "$version" != *"-dsh.$dsh_version" ]]; then
+        Error "package.json 版本 ($version) 与 scripts/setup.js 的 DSH_VERSION ($dsh_version) 不一致，请先执行 npm run setup 同步版本号"
+        exit 1
+    fi
+    Info "发布版本: $version"
+
+    local dirty
+    dirty=$(git status --porcelain)
+    CheckOption "git status 执行失败"
+    if [ -n "$dirty" ]; then
+        Error "工作区存在未提交的改动，请先提交或清理后再发布"
+        echo "$dirty"
+        exit 1
+    fi
+
+    local branch
+    branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+    CheckOption "获取当前分支失败"
+    if [ "$branch" == "HEAD" ]; then
+        Error "当前处于 detached HEAD 状态，请先切换到分支后再发布"
+        exit 1
+    fi
+    local upstream
+    if ! upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null); then
+        Error "当前分支没有上游分支，请先设置 upstream 并执行 ./dev.sh push"
+        exit 1
+    fi
+    Info "当前分支: $branch（上游: $upstream）"
+    git fetch origin
+    CheckOption "git fetch 失败"
+    local ahead behind
+    ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null)
+    CheckOption "统计未推送提交失败"
+    behind=$(git rev-list --count 'HEAD..@{u}' 2>/dev/null)
+    CheckOption "统计远程领先提交失败"
+    if [ "$ahead" -ne 0 ]; then
+        Error "当前分支有 ${ahead} 个未推送提交，请先执行 ./dev.sh push"
+        exit 1
+    fi
+    if [ "$behind" -ne 0 ]; then
+        Error "当前分支落后远程 ${behind} 个提交，请先拉取并同步后再发布"
+        exit 1
+    fi
+
+    local changelog="$S_DIR/change_log.txt"
+    if [ ! -f "$changelog" ]; then
+        Error "未找到变更日志: $changelog"
+        exit 1
+    fi
+    if ! awk -v ver="$version" '{ line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t\r]+$/, "", line); sub(/:$/, "", line); if (line == ver) found=1 } END { exit !found }' "$changelog"; then
+        Error "change_log.txt 中未找到版本 ${version} 的变更记录，请先补充后再发布"
+        exit 1
+    fi
+
+    local tag="v$version"
+    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+        Error "本地已存在 tag: $tag"
+        exit 1
+    fi
+    local remote_tag
+    if ! remote_tag=$(git ls-remote --tags origin "refs/tags/$tag"); then
+        Error "查询远程 tag 失败，请检查网络或远程仓库配置"
+        exit 1
+    fi
+    if [ -n "$remote_tag" ]; then
+        Error "远程已存在 tag: $tag"
+        exit 1
+    fi
+
+    Info "创建 tag: $tag"
+    git tag "$tag"
+    CheckOption "创建 tag 失败"
+
+    Info "推送 tag 到远程并触发 GitHub Actions 自动发布..."
+    if ! git push origin "refs/tags/$tag"; then
+        Error "推送 tag 失败，已删除本地 tag: $tag"
+        git tag -d "$tag" >/dev/null 2>&1
+        exit 1
+    fi
+
+    Info "已推送 tag ${tag}，请前往 GitHub Actions 查看构建和 Release 发布进度"
+    _elapsed $t_start
+}
+
 # ===== 远程同步 =====
 # 配置文件: 项目根目录 $S_DIR 下, 位于 .env/ 目录(已被 .gitignore 忽略):
 #   .env/remote_host.yml  远程主机信息
@@ -679,6 +781,9 @@ case "$1" in
         ;;
     push)
         push
+        ;;
+    release)
+        release
         ;;
     sync)
         sync
