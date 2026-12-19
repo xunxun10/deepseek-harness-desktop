@@ -3,7 +3,7 @@
 //   - 前台 -> 后台: ipcRenderer.send('send-to-bgsys', {type, data})
 //   - 后台 -> 前台: webContents.send('send-to-web', {type, data})
 
-const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -136,6 +136,17 @@ function CreateMenu() {
             ]
         },
     ]);
+}
+
+// ============================================================ dsh Web UI 终端交互
+// 右侧终端基于 xterm.js, 页面主世界经 preload-webview.js 暴露的桥接调用以下
+// IPC 读写剪贴板(复制/粘贴快捷键、选中即复制与自绘右键菜单均复用)。
+function HandleTerminalClipboardWrite(event, text) {
+    if (typeof text === 'string') clipboard.writeText(text);
+}
+
+function HandleTerminalClipboardRead(event) {
+    event.returnValue = clipboard.readText();
 }
 
 // ============================================================ 初始化
@@ -530,6 +541,9 @@ if (!got_lock) {
 
         // 监听渲染进程 -> 主进程 事件
         ipcMain.on('send-to-bgsys', HandleWebMsg);
+        // dsh Web UI 终端(preload-webview.js): 剪贴板
+        ipcMain.on('dsh-terminal-clipboard-write', HandleTerminalClipboardWrite);
+        ipcMain.on('dsh-terminal-clipboard-read', HandleTerminalClipboardRead);
     });
 }
 
