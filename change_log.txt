@@ -19,3 +19,6 @@
 - 内置 Node.js 运行时升级到 v24.24.0(dsh 0.3.x 要求 ^24.22.3 || >=26.13.1)
 - 升级 Electron 到 33.4.11(Chromium 130), 修复 dsh 0.3 菜单(CSS 锚点定位)全部跑到左上角的问题; 保留 UOS V20/Debian 10(glibc 2.28)兼容性
 - 安装包文件名简化为 dsh-desktop-<os>-<arch>-<version>
+
+0.1.9-dsh.0.3.0-rc.4
+- 修复流水线异常
