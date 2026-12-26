@@ -67,7 +67,7 @@ function _detect_platform() {
         if [ "$arch" == "x86_64" ]; then
             PLATFORM="win"
             BUILD_CMD="npm run dist:win:x64"
-            OUTPUT_NAME="deepseek-harness-desktop-win-x64"
+            OUTPUT_NAME="dsh-desktop-win-x64"
             BUILD_DIR="win-unpacked"
             LABEL_FILE="dist.files.md5.win.txt"
         else
@@ -78,13 +78,13 @@ function _detect_platform() {
         if [ "$arch" == "x86_64" ]; then
             PLATFORM="linux.x86"
             BUILD_CMD="npm run dist:linux:x64"
-            OUTPUT_NAME="deepseek-harness-desktop-linux-x64"
+            OUTPUT_NAME="dsh-desktop-linux-x64"
             BUILD_DIR="linux-x64-unpacked"
             LABEL_FILE="dist.files.md5.linux-x64.txt"
         elif [ "$arch" == "aarch64" ]; then
             PLATFORM="arm"
             BUILD_CMD="npm run dist:linux:arm64"
-            OUTPUT_NAME="deepseek-harness-desktop-linux-arm64"
+            OUTPUT_NAME="dsh-desktop-linux-arm64"
             BUILD_DIR="linux-arm64-unpacked"
             LABEL_FILE="dist.files.md5.linux-arm64.txt"
         else
@@ -441,8 +441,7 @@ function incr() {
     local diff_files=$(diff <(echo "$new_md5") <(echo "$old_md5") | grep "^< " | sed -r 's#.*\s\*?./dist#./dist#g')
     Info "文件有变化:\n$diff_files"
 
-    local arch_str=$(echo "$build_dir" | sed 's/-unpacked$//')
-    local incr_tar_name="deepseek-harness-desktop.$version.${arch_str}.incr.tar.gz.zip"
+    local incr_tar_name="${OUTPUT_NAME}-$version-incr.tar.gz.zip"
 
     rm -rf "$incr_dir" && mkdir -p "$incr_dir"
     CheckOption "创建增量目录失败"

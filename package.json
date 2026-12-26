@@ -1,6 +1,6 @@
 {
   "name": "deepseek-harness-desktop",
-  "version": "0.1.7-dsh.0.2.1-rc.5",
+  "version": "0.1.8-dsh.0.3.0-rc.4",
   "description": "DeepSeek Harness 桌面客户端：内置 Node.js 与 dsh 运行时，开箱即用，兼容 ARM Linux / x64 Linux / Windows",
   "main": "main.js",
   "author": "deepseek-harness-desktop",
@@ -15,7 +15,7 @@
     "setup:check": "node scripts/setup.js --check",
     "start": "electron .",
     "start:dev": "npm run setup && electron .",
-    "dist:win:x64": "npm run setup && electron-builder --win --x64",
+    "dist:win:x64": "npm run setup && electron-builder --win --x64 --config.electronDist=node_modules/electron/dist",
     "dist:linux:x64": "npm run setup && electron-builder --linux --x64",
     "dist:linux:arm64": "npm run setup && electron-builder --linux --arm64",
     "dist:linux:arm64:dir": "npm run setup && electron-builder --linux --arm64 --dir",
@@ -23,8 +23,8 @@
     "dist:dir": "npm run setup && electron-builder --dir"
   },
   "devDependencies": {
-    "electron": "^28.0.0",
-    "electron-builder": "^26.0.0",
+    "electron": "33.4.11",
+    "electron-builder": "26.15.3",
     "node-gyp": "^9.4.0"
   },
   "overrides": {
@@ -34,7 +34,7 @@
   "build": {
     "appId": "com.deepseek.harness.desktop",
     "productName": "DeepSeek Harness Desktop",
-    "artifactName": "${name}-${os}-${arch}-${version}.${ext}",
+    "artifactName": "dsh-desktop-${os}-${arch}-${version}.${ext}",
     "executableName": "deepseek-harness-desktop",
     "directories": {
       "output": "dist"

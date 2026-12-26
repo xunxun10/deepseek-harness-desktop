@@ -96,7 +96,7 @@ root 用户下 `run` 会自动追加 `--no-sandbox`。
 | 任意(仅目录)    | `npm run dist:dir`         | 便于快速验证                      |
 
 产物输出到 `dist/`。Linux 目标为 **tar.gz**、Windows 目标为 **zip**(均不生成 deb / AppImage / NSIS 包)。
-产物命名统一为 `<name>-<版本>-<架构>.tar.gz/.zip`, 例如 `deepseek-harness-desktop-0.1.0-dsh.0.1.0-rc.7-arm64.tar.gz`。
+产物命名统一为 `dsh-desktop-<os>-<arch>-<版本>.tar.gz/.zip`, 例如 `dsh-desktop-linux-arm64-0.1.0-dsh.0.1.0-rc.7.tar.gz`。
 
 ### ARM Linux 构建说明
 
@@ -110,7 +110,8 @@ root 用户下 `run` 会自动追加 `--no-sandbox`。
 
 ### 版本一致性
 
-- Electron / electron-builder 使用稳定版本组合: `electron ^22.0.0`, `electron-builder ^24.4.0`, `node-gyp ^9.4.0`。
+- Electron / electron-builder 使用稳定版本组合: `electron 33.4.11`(Chromium 130), `electron-builder 26.15.3`, `node-gyp ^9.4.0`。
+  - dsh 0.3 的菜单依赖 CSS Anchor Positioning(`position-area` 需 Chromium 129+), Electron 33 是满足该要求且仍兼容 UOS V20 / Debian 10(glibc 2.28)的最低版本线, 不要随意升到更高大版本。
 - `.npmrc` 开启 `save-exact=true`, 精确锁定新装依赖版本, 避免不同主机解析出不同版本导致无法启动。
 - 国内网络可在 `.npmrc` 中取消注释 `electron_mirror` 等镜像配置(需全员一致)。
 

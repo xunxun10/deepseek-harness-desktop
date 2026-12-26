@@ -26,9 +26,9 @@ const { execFileSync, execSync, spawnSync, spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const VENDOR = path.join(ROOT, 'vendor');
-// Node 版本要求: 部分 dsh 传递依赖(如 @earendil-works/pi-ai)要求 >=22.19.0, 故取 v22 最新 LTS
-const NODE_VERSION = process.env.DSH_NODE_VERSION || 'v22.23.2';
-const DSH_VERSION = process.env.DSH_VERSION || '0.2.1-rc.5';
+// Node 版本要求: dsh 0.3.x 要求 ^24.22.3 || >=26.13.1, 故取 v24 最新 LTS
+const NODE_VERSION = process.env.DSH_NODE_VERSION || 'v24.24.0';
+const DSH_VERSION = process.env.DSH_VERSION || '0.3.0-rc.4';
 
 // ---------- 目标平台解析 ----------
 const HOST_PLATFORM = process.platform;   // win32 | linux | darwin
@@ -243,9 +243,13 @@ async function ensureDsh() {
   // 容易触发 "JavaScript heap out of memory"。通过命令行参数抬高上限;
   // 可用 DSH_NODE_MAX_OLD_SPACE 覆盖, 内存不足的设备可调低。
   const maxOldSpace = process.env.DSH_NODE_MAX_OLD_SPACE || '4096';
+  // npm 11(Node 24 自带)默认会跳过未在 allowScripts 中声明的依赖安装脚本,
+  // 导致 node-pty/koffi/dsh-subprocess-local 等 postinstall 不执行;
+  // 这里安装的是随应用分发的内置运行时, 统一允许执行安装脚本。
   const npmArgs = ['--max-old-space-size=' + maxOldSpace,
     npmCli, 'install', '--prefix', dshDir,
     '--no-audit', '--no-fund', '--no-update-notifier',
+    '--dangerously-allow-all-scripts',
     `@deepseek-ai/dsh@${DSH_VERSION}`];
 
   // 优先使用内置 node 直接运行 npm-cli.js, 保证环境一致
@@ -277,6 +281,7 @@ async function ensureDsh() {
     warn(`使用内置 node 安装失败: ${e.message}`);
     warn('回退到系统 npm 安装 ...');
     const fallbackArgs = ['install', '--prefix', dshDir, '--no-audit', '--no-fund',
+      '--dangerously-allow-all-scripts',
       `@deepseek-ai/dsh@${DSH_VERSION}`].concat(npmTimingArgs);
     rt = await runStream('npm', fallbackArgs, { env: npmEnv });
     if (rt.status !== 0) {

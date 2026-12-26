@@ -604,7 +604,6 @@ function GetAboutText() {
       <p>dsh 版本: ${rt ? rt.dshVersion : '-'}</p>
       <p>平台: ${process.platform}-${process.arch}</p>
       <p>DeepSeek Harness 官方仓库: github.com/deepseek-ai/deepseek-harness (MIT)</p>
-      <p>项目主页 (Gitee): gitee.com/xunxun10/deepseek-harness-desktop</p>
       <p>许可证: MIT License (见项目根 LICENSE 文件); 内置运行时遵循各自开源协议</p>
     </div>`;
 }
