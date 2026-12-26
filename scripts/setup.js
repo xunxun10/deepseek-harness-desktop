@@ -101,18 +101,39 @@ function printTail(stderr, n = 15) {
 
 function extract(zipPath, destDir, srcDirName) {
     // 解压后目录名为 srcDirName, 最终移动到 destDir
+    const parent = path.dirname(destDir);
+    const extracted = path.join(parent, srcDirName);
+    const psQuote = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+
+    // 清理残留的解压目录, 确保干净解压
+    rmrf(extracted);
+    fs.mkdirSync(parent, { recursive: true });
+
     if (isWin()) {
-        // Windows 使用 PowerShell Expand-Archive 解压 zip
-        run('powershell', [
-            '-NoProfile', '-Command',
-            `Expand-Archive -Path '${zipPath}' -DestinationPath '${path.dirname(destDir)}' -Force`,
-        ]);
+        // Windows 10 1803+ 自带 bsdtar(System32\tar.exe), 可直接解压 zip;
+        // 使用绝对路径, 避免解析到 Git 自带的 GNU tar(不支持 zip)。
+        const winTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+        if (fs.existsSync(winTar)) {
+            run(winTar, ['-xf', zipPath, '-C', parent]);
+        } else {
+            // 旧系统回退到 .NET ZipFile.ExtractToDirectory(2 参数重载)。
+            // 注意: 不使用 Expand-Archive -Force, PowerShell 7 在 CI 上会报
+            // "Cannot find an overload for ExtractToDirectory and the argument count: 3"。
+            run('powershell', [
+                '-NoProfile', '-Command',
+                `$ErrorActionPreference='Stop'; `
+                + `Add-Type -AssemblyName System.IO.Compression.FileSystem; `
+                + `[System.IO.Compression.ZipFile]::ExtractToDirectory(${psQuote(zipPath)}, ${psQuote(parent)})`,
+            ]);
+        }
     } else {
         // Linux / macOS 使用系统 tar 解压 tar.xz / tar.gz
-        const tarArgs = ['-xf', zipPath, '-C', path.dirname(destDir)];
-        run('tar', tarArgs);
+        run('tar', ['-xf', zipPath, '-C', parent]);
     }
-    const extracted = path.join(path.dirname(destDir), srcDirName);
+
+    if (!fs.existsSync(extracted)) {
+        throw new Error(`解压失败, 未找到目录: ${extracted}`);
+    }
 
     // 删除旧目录(带重试, Windows 上句柄可能延迟释放)
     rmrf(destDir);
