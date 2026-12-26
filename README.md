@@ -1,8 +1,44 @@
+<div align="center">
+
+<img src="res/img/dsh-desktop.png" alt="DeepSeek Harness Desktop" width="110" />
+
 # DeepSeek Harness Desktop
 
-DeepSeek Harness (`dsh`) 的桌面客户端。内置 **Node.js 运行时 + dsh 包**，打包后**开箱即用**，无需另行安装 Node.js 或 npx 下载。
+**DeepSeek Harness (`dsh`) 的桌面客户端，内置运行环境，解压即用**
 
-![界面截图](res/img/app-index.png)
+内置 **Node.js 运行时 + `@deepseek-ai/dsh`**，无需另行安装 Node.js 或等待 npx 下载；支持 Linux ARM64 / Linux x64 / Windows x64。
+
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Version](https://img.shields.io/badge/version-0.1.8-blue.svg)](https://github.com/xunxun10/deepseek-harness-desktop/releases)
+[![Platform](https://img.shields.io/badge/platform-Linux%20ARM64%20%7C%20Linux%20x64%20%7C%20Windows%20x64-lightgrey.svg)](#打包)
+[![Electron](https://img.shields.io/badge/Electron-33-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Stars](https://img.shields.io/github/stars/xunxun10/deepseek-harness-desktop?style=social)](https://github.com/xunxun10/deepseek-harness-desktop/stargazers)
+
+<p>
+  <a href="#-为什么选-deepseek-harness-desktop">为什么选</a> ·
+  <a href="#-界面预览">界面预览</a> ·
+  <a href="#功能">功能</a> ·
+  <a href="#使用方式">使用方式</a> ·
+  <a href="#快速开始开发模式">快速开始</a> ·
+  <a href="#打包">打包</a> ·
+  <a href="#常见问题">常见问题</a>
+</p>
+
+</div>
+
+***
+
+## 🎯 为什么选 DeepSeek Harness Desktop
+
+- **适合谁**：希望在桌面端直接使用 DeepSeek Harness，尤其是在 UOS / deepin ARM64 或 Windows 上不想折腾 Node.js 环境的用户。
+- **补什么缺口**：把 Node.js 运行时、`dsh` 包、服务启停、健康检查、实时日志和内嵌 Web UI 打包成一个桌面应用，解压即用，无需命令行启动。
+- **立即获取**：前往 [Releases](https://github.com/xunxun10/deepseek-harness-desktop/releases) 下载对应平台压缩包；如暂无发布包，可按下方「快速开始」从源码构建。
+
+## 🖼️ 界面预览
+
+<p align="center">
+  <img src="res/img/demo.gif" alt="DeepSeek Harness Desktop 演示：内置运行时、内嵌 DSH Web、实时日志与设置" width="900" />
+</p>
 
 - 兼容平台: **Linux ARM64** / Linux x64 / Windows x64
 - 官方 dsh 仓库: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)(MIT)
